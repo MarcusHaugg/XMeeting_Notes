@@ -9,7 +9,8 @@
 export const ANSWER_MS = 5 * 60_000; // tempo para responder antes de parar sozinho
 export const ASK_AGAIN_MS = 15 * 60_000; // depois de "Continuar gravando", passado o horário
 export const QUIET_MS = 15 * 60_000; // silêncio que conta como "a reunião acabou"
-export const QUIET_LEVEL = 0.006; // volume (RMS 0..1) acima disso é voz/som de verdade (~ -44 dB)
+export const QUIET_LEVEL = 0.006; // só sem o detector de voz: volume (RMS 0..1) que conta como som (~ -44 dB)
+export const VOICE_SECONDS = 0.2; // com o detector de voz: segundos de fala num segundo que contam como conversa
 export const MIN_TALK_SEC = 20; // a reunião precisa ter tido pelo menos isso de conversa
 
 /** Compromisso da agenda acontecendo agora (para gravações começadas sem escolher um). */
@@ -25,22 +26,25 @@ export function ongoingEvent(events, now = Date.now()) {
   return candidates.sort((a, b) => Date.parse(b.start) - Date.parse(a.start))[0] ?? null;
 }
 
+/** Sem o detector de voz (ex.: ele não carregou): conta como conversa qualquer trilha com volume. */
+export const loudByLevel = (levels) => Object.values(levels ?? {}).some((v) => Number(v) > QUIET_LEVEL);
+
 /**
- * Silêncio durante a gravação (a interface chama a cada medição de volume).
- * Devolve true quando é hora de perguntar se a reunião acabou (uma vez por silêncio).
+ * Silêncio durante a gravação: o processo principal chama a cada segundo dizendo se houve conversa
+ * (pelo detector de voz, que ignora ruído de fundo). Devolve true quando é hora de perguntar se a
+ * reunião acabou (uma vez por silêncio).
  */
 export class QuietDetector {
-  constructor({ now = () => Date.now(), quietMs = QUIET_MS, level = QUIET_LEVEL, minTalkSec = MIN_TALK_SEC } = {}) {
-    Object.assign(this, { now, quietMs, level, minTalkSec });
+  constructor({ now = () => Date.now(), quietMs = QUIET_MS, minTalkSec = MIN_TALK_SEC } = {}) {
+    Object.assign(this, { now, quietMs, minTalkSec });
     this.lastSound = now();
     this.talkSec = 0;
     this.asked = false;
   }
 
-  /** levels: { mic, system } (0..1); dt: segundos desde a última medição. */
-  update(levels, dt) {
-    const loud = Object.values(levels).some((v) => v > this.level);
-    if (loud) {
+  /** talking: houve conversa nesta medição; dt: segundos desde a última. */
+  update(talking, dt) {
+    if (talking) {
       this.lastSound = this.now();
       this.talkSec += dt;
       this.asked = false; // voltou a ter conversa: um próximo silêncio pode perguntar de novo

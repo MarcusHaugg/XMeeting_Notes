@@ -61,7 +61,8 @@
     "asarUnpack": [
       "node_modules/ffmpeg-static/**",
       "node_modules/sherpa-onnx-node/**",
-      "node_modules/sherpa-onnx-*/**"
+      "node_modules/sherpa-onnx-*/**",
+      "electron/models/**"
     ],
     "win": {
       "target": [

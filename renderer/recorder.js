@@ -93,6 +93,19 @@
     if (mic) sources.push({ name: 'mic', track: mic.getAudioTracks()[0] });
     if (systemTrack) sources.push({ name: 'system', track: systemTrack });
 
+    // Grampo de áudio (16 kHz) para o detector de voz. Se não carregar, o app mede só pelo volume.
+    let tapReady = false;
+    try {
+      await ctx.audioWorklet.addModule('pcm-tap.js');
+      tapReady = true;
+    } catch (err) {
+      console.warn('Detector de voz indisponível:', err);
+    }
+    let onPcm = null;
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    mute.connect(ctx.destination); // o grampo precisa estar ligado à saída para rodar; ganho 0 = mudo
+
     const tracks = sources.map(({ name, track }) => {
       const source = ctx.createMediaStreamSource(new MediaStream([track]));
       const analyser = ctx.createAnalyser();
@@ -102,6 +115,12 @@
       dest.channelCountMode = 'explicit';
       source.connect(analyser);
       source.connect(dest);
+      if (tapReady) {
+        const tap = new AudioWorkletNode(ctx, 'pcm-tap', { channelCount: 1, channelCountMode: 'explicit' });
+        tap.port.onmessage = (e) => onPcm?.(name, e.data);
+        source.connect(tap);
+        tap.connect(mute);
+      }
       return { name, analyser, dest, recorder: null, chain: Promise.resolve(), samples: new Float32Array(analyser.fftSize) };
     });
 
@@ -131,6 +150,11 @@
         if (!systemTrack) return null;
         const { sampleRate, channelCount, deviceId } = systemTrack.getSettings();
         return { muted: systemTrack.muted, readyState: systemTrack.readyState, sampleRate, channelCount, deviceId };
+      },
+
+      /** callback(trilha, Float32Array 16 kHz com 0,5 s): para o detector de voz. */
+      onPcm(callback) {
+        onPcm = callback;
       },
 
       onSystemEnded(callback) {

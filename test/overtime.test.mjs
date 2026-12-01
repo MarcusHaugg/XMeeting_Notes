@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { ANSWER_MS, ASK_AGAIN_MS, ongoingEvent, OvertimeWatcher, QUIET_MS, QuietDetector } from '../electron/overtime.js';
+import { ANSWER_MS, ASK_AGAIN_MS, loudByLevel, ongoingEvent, OvertimeWatcher, QUIET_MS, QuietDetector } from '../electron/overtime.js';
 
 const MIN = 60_000;
 
@@ -105,17 +105,17 @@ test('sem agenda: só o silêncio pergunta, e sem resposta para', (t) => {
 test('silêncio: só pergunta depois de ter havido conversa, e uma vez por silêncio', () => {
   let now = 0;
   const q = new QuietDetector({ now: () => now });
-  const step = (levels, seconds) => {
+  const step = (talking, seconds) => {
     let asked = 0;
     for (let i = 0; i < seconds; i++) {
       now += 1000;
-      if (q.update(levels, 1)) asked++;
+      if (q.update(talking, 1)) asked++;
     }
     return asked;
   };
-  const voz = { mic: 0.05, system: 0 };
-  const chamada = { mic: 0.001, system: 0.08 };
-  const silencio = { mic: 0.002, system: 0 }; // ruído baixo do microfone não é conversa
+  const voz = true;
+  const chamada = true;
+  const silencio = false;
 
   assert.equal(step(silencio, 10 * 60), 0, 'esperando a reunião começar: não pergunta');
   assert.equal(step(voz, 10) + step(chamada, 30), 0, 'conversa');
@@ -123,5 +123,8 @@ test('silêncio: só pergunta depois de ter havido conversa, e uma vez por silê
   assert.equal(step(silencio, 1), 1, '15 min de silêncio: pergunta');
   assert.equal(step(silencio, 30 * 60), 0, 'não insiste no mesmo silêncio');
   assert.equal(step(voz, 5) + step(silencio, QUIET_MS / 1000), 1, 'voltou a conversa e silenciou de novo: pergunta de novo');
-  assert.equal(step({ mic: 0.03, system: 0 }, 10 * 60), 0, 'só você falando (apresentando): não pergunta');
+  assert.equal(step(voz, 10 * 60), 0, 'só você falando (apresentando): não pergunta');
+  // Sem o detector de voz, vale o volume: o ruído baixo do microfone não conta.
+  assert.equal(loudByLevel({ mic: 0.002, system: 0 }), false);
+  assert.equal(loudByLevel({ mic: 0.001, system: 0.08 }), true);
 });

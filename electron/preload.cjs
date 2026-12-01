@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('api', {
     permissions: () => invoke('rec:permissions'),
     keepRecording: (id) => invoke('rec:keep-recording', id),
     levels: (id, levels) => ipcRenderer.send('rec:levels', id, levels),
+    pcm: (id, track, samples) => ipcRenderer.send('rec:pcm', id, track, samples),
     openPrivacy: (kind) => invoke('rec:open-privacy', kind),
   },
   transcript: {

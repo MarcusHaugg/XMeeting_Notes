@@ -70,9 +70,10 @@ function rms(buf) {
  * onLevel(nível 0..1) é chamado várias vezes por segundo com o maior volume entre as saídas.
  */
 export class SinkMonitorCapture {
-  constructor(dir, { onLevel = () => {} } = {}) {
+  constructor(dir, { onLevel = () => {}, onPcm = null } = {}) {
     this.dir = dir;
     this.onLevel = onLevel;
+    this.onPcm = onPcm; // (saída, Buffer s16le 16 kHz): para o detector de voz
     this.active = new Map(); // nome da saída → { parec, ffmpeg, level }
     this.entries = []; // [{ sink, file, offsetMs }]
     this.startedAt = 0;
@@ -119,6 +120,7 @@ export class SinkMonitorCapture {
     const openedAt = Date.now();
     parec.stdout.on('data', (d) => {
       a.level = Math.max(a.level, rms(d));
+      this.onPcm?.(sink, d);
       if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.write(d);
     });
     parec.on('error', () => (a.exited = true));

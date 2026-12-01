@@ -60,7 +60,11 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
 - `electron/overtime.js`: "continuar gravando?" no fim do horário da agenda (ou do compromisso em
   andamento, se gravou por "Nova reunião") e após 15 min de silêncio depois de ter havido conversa;
   sem resposta em 5 min, para e salva; quem continua é perguntado de novo a cada 15 min. Teste
-  rápido: `--overtime-test` (com `--screenshot` e `--fake-user`).
+  rápido: `--overtime-test` ou `--overtime-test=quiet` (com `--screenshot` e `--fake-user`).
+- "Silêncio" = ninguém FALANDO, não "sem volume" (o ruído de fundo do microfone passa do limite de
+  volume e a gravação nunca parava): `voice-activity.js` + `voice-worker.js` rodam o Silero VAD
+  ao vivo (modelo embutido em `electron/models/`, fora do .asar) com o áudio em 16 kHz que a
+  interface manda (`renderer/pcm-tap.js`) e, no Linux, o do `parec`. Sem o detector, volta ao volume.
 - `electron/auth.js`: login Google (navegador + PKCE + loopback); a permissão da agenda é pedida à parte.
 - `electron/calendar.js`: Google Agenda; `startMeetingWatcher` confere a cada 30 s (lista de até 1 min)
   e avisa de 1 min antes a 5 min depois do início, para reuniões com link ou 2+ participantes.

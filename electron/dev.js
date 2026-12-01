@@ -15,6 +15,8 @@
 //                    que termina em 12 s; confere a pergunta "continuar gravando?", clica em
 //                    Continuar, deixa a 2ª pergunta sem resposta e confere que a gravação parou
 //                    sozinha (tempos encurtados: 20 s para responder, 30 s até perguntar de novo)
+//   --overtime-test=quiet  o mesmo para o silêncio: toca uma frase (conta como conversa), deixa só o
+//                    ruído do ambiente e confere que pergunta "a reunião acabou?" e para sozinha
 //   --keep           não apaga a reunião de teste no final
 import fs from 'node:fs';
 import path from 'node:path';
@@ -93,6 +95,20 @@ export async function run({ app, win, transcriber, setQuitting }) {
       }
       return false;
     };
+    if (value('overtime-test') === 'quiet') {
+      const { execFile } = await import('node:child_process');
+      console.log(`[dev] ${at()} gravando; tocando uma frase (conversa)...`);
+      await new Promise((r) => execFile('say', ['-v', 'Luciana', 'Bom dia pessoal, vamos começar a reunião de alinhamento do projeto. Obrigado a todos.'], r));
+      console.log(`[dev] ${at()} frase tocada; agora só o ruído do ambiente`);
+      console.log(`[dev] ${at()} pergunta "a reunião acabou?": ${await waitBar(true, 40_000)} · barra: ${await bar()}`);
+      await shot('sem-conversa.png');
+      const meta = await waitFor(rec.id, (m) => m && m.status !== 'recording' && m.status !== 'finalizing');
+      console.log(`[dev] ${at()} sem resposta: parou sozinha · status=${meta.status} duração=${meta.durationSec}s`);
+      if (!has('keep')) await store.remove(rec.id);
+      setQuitting();
+      app.exit(0);
+      return;
+    }
     console.log(`[dev] ${at()} gravando "${rec.title}"; o compromisso termina em 12 s`);
     console.log(`[dev] ${at()} 1ª pergunta apareceu: ${await waitBar(true, 20_000)} · barra: ${await bar()}`);
     await sleep(3000);

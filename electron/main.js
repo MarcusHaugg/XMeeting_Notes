@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerSaveBlocker, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerSaveBlocker, session, shell, systemPreferences, utilityProcess } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,7 @@ import { audioProblem, cleanAudioStats } from './audio-health.js';
 import { adoptBestSystemTrack, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
-import { ongoingEvent, OvertimeWatcher, QuietDetector } from './overtime.js';
+import { loudByLevel, ongoingEvent, OvertimeWatcher, QuietDetector, VOICE_SECONDS } from './overtime.js';
 import { exportAudioFile, finalizeAudio, probeDuration } from './media.js';
 import { Summarizer } from './summarizer.js';
 import { Transcriber } from './transcriber.js';
@@ -96,7 +96,7 @@ async function start() {
     const calendar = !app.commandLine.hasSwitch('fake-no-calendar');
     useFakeUserForScreenshots(app.commandLine.getSwitchValue('fake-user'), { calendar });
     if (calendar) {
-      useFakeCalendarForScreenshots({ meetingNow: app.commandLine.hasSwitch('auto-record-test'), endingSoon: app.commandLine.hasSwitch('overtime-test') });
+      useFakeCalendarForScreenshots({ meetingNow: app.commandLine.hasSwitch('auto-record-test'), endingSoon: app.commandLine.hasSwitch('overtime-test') && app.commandLine.getSwitchValue('overtime-test') !== 'quiet' });
     }
   }
   startMeetingWatcher({
@@ -347,6 +347,7 @@ function registerIpc() {
   handle('rec:permissions', capturePermissions);
   handle('rec:keep-recording', (id) => keepRecording(id));
   ipcMain.on('rec:levels', (_event, id, levels) => onRecordingLevels(id, levels));
+  ipcMain.on('rec:pcm', (_event, id, track, samples) => onRecordingPcm(id, track, samples));
   handle('rec:open-privacy', (kind) => openPrivacySettings(kind));
 
   handle('transcript:start', (id, options = {}) => {
@@ -468,6 +469,7 @@ async function startRecording({ hasSystemAudio, eventId, systemError = null } = 
   const meta = await store.create({ hasSystemAudio, event });
   recording = { id: meta.id, streams: {}, blocker: powerSaveBlocker.start('prevent-app-suspension'), native: null };
   refreshTray();
+  recording.voice = startVoiceDetector();
   startOvertimeWatch(meta.id, event, eventId).catch((err) => console.warn('Aviso de fim da reunião indisponível:', err.message));
 
   // Linux: captura própria de todas as saídas de som (fones Bluetooth/USB), além da do Chromium.
@@ -475,7 +477,10 @@ async function startRecording({ hasSystemAudio, eventId, systemError = null } = 
   if (process.platform === 'linux') {
     nativeProblem = linuxCaptureProblem();
     if (!nativeProblem) {
-      const native = new SinkMonitorCapture(store.dirOf(meta.id), { onLevel: (level) => notify('rec:system-level', level) });
+      const native = new SinkMonitorCapture(store.dirOf(meta.id), {
+        onLevel: (level) => notify('rec:system-level', level),
+        onPcm: (sink, buf) => recording?.voice?.send(`sink:${sink}`, s16ToFloat(buf)),
+      });
       try {
         await native.start();
         recording.native = native;
@@ -557,11 +562,77 @@ async function startOvertimeWatch(id, event, eventId) {
   });
 }
 
-/** Volume das trilhas (a interface manda 1 vez por segundo): silêncio longo pergunta se acabou. */
+const VOICE_MODEL = path.join(__dirname, 'models', 'silero_vad.onnx').replace('app.asar', 'app.asar.unpacked');
+const VOICE_WORKER = path.join(__dirname, 'voice-worker.js');
+
+/**
+ * Detector de voz ao vivo (Silero, em processo separado): diz se alguém está FALANDO, ignorando
+ * ruído de fundo. send(fonte, Float32Array 16 kHz); take() = segundos de voz desde a última vez.
+ */
+function startVoiceDetector() {
+  let child = null;
+  let voiced = 0;
+  let lastReply = 0;
+  try {
+    child = utilityProcess.fork(VOICE_WORKER, [], { serviceName: 'XMeeting Notes - Voz', stdio: 'ignore' });
+    child.on('spawn', () => child.postMessage({ type: 'init', model: VOICE_MODEL }));
+    child.on('message', (msg) => {
+      if (msg?.type === 'voice') {
+        voiced += Number(msg.seconds) || 0;
+        lastReply = Date.now();
+      } else if (msg?.type === 'error') {
+        console.warn('Detector de voz:', msg.message);
+      }
+    });
+    child.on('exit', () => (child = null));
+  } catch (err) {
+    console.warn('Detector de voz indisponível:', err.message);
+  }
+  return {
+    send(key, samples) {
+      if (child && samples?.length) child.postMessage({ type: 'audio', key, samples });
+    },
+    /** Respondeu nos últimos 5 s? Senão, o app volta a medir pelo volume. */
+    alive: () => Boolean(child) && Date.now() - lastReply < 5000,
+    take() {
+      const v = voiced;
+      voiced = 0;
+      return v;
+    },
+    stop() {
+      child?.kill();
+      child = null;
+    },
+  };
+}
+
+const s16ToFloat = (buf) => {
+  const out = new Float32Array(Math.floor(buf.length / 2));
+  for (let i = 0; i < out.length; i++) out[i] = buf.readInt16LE(i * 2) / 32768;
+  return out;
+};
+
+/** Áudio de uma trilha (16 kHz, a cada 0,5 s) vindo da interface: vai para o detector de voz. */
+function onRecordingPcm(id, track, samples) {
+  if (recording?.id !== id || !['mic', 'system'].includes(track)) return;
+  recording.voice?.send(track, samples instanceof Float32Array ? samples : new Float32Array(samples?.buffer ?? []));
+}
+
+/**
+ * A cada segundo (a interface manda o volume): houve conversa? Pelo detector de voz, que ignora
+ * ruído de fundo; se ele não estiver respondendo, pelo volume. Silêncio longo pergunta se acabou.
+ */
 function onRecordingLevels(id, levels) {
   if (recording?.id !== id || !recording.quiet || !levels || typeof levels !== 'object') return;
-  const clean = { mic: Number(levels.mic) || 0, system: Number(levels.system) || 0 };
-  if (recording.quiet.update(clean, 1)) recording.overtime?.askNow('quiet');
+  const voice = recording.voice;
+  const byVoice = Boolean(voice?.alive());
+  const voicedSec = byVoice ? voice.take() : null;
+  const talking = byVoice ? voicedSec >= VOICE_SECONDS : loudByLevel({ mic: levels.mic, system: levels.system });
+  if (app.commandLine.hasSwitch('overtime-test')) {
+    const vol = `mic ${(Number(levels.mic) || 0).toFixed(3)} sistema ${(Number(levels.system) || 0).toFixed(3)}`;
+    console.log(`[voz] ${byVoice ? `detector: ${voicedSec.toFixed(1)} s de voz` : 'SEM detector (volume)'} · ${vol} · conversa=${talking}`);
+  }
+  if (recording.quiet.update(talking, 1)) recording.overtime?.askNow('quiet');
 }
 
 /** Fecha um aviso que pode já ter fechado sozinho (janela destruída). */
@@ -593,6 +664,7 @@ async function stopRecording(id, rawAudioStats = null) {
   recording = null;
   refreshTray();
   current.overtime?.cancel();
+  current.voice?.stop();
   closePopup(current.overtimePopup);
   await Promise.all(Object.values(current.streams).map((s) => new Promise((resolve) => s.end(resolve))));
   await current.native?.stop().catch((err) => console.warn('Captura própria do Linux:', err.message));

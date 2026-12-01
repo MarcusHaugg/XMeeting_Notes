@@ -576,6 +576,7 @@
       capture = await MNRecorder.startCapture();
       const meta = await api.recording.start({ hasSystemAudio: capture.hasSystemAudio, eventId, systemError: capture.systemError });
       capture.start((track, bytes) => api.recording.chunk(meta.id, track, bytes));
+      capture.onPcm((track, samples) => api.recording.pcm(meta.id, track, samples)); // voz × ruído (overtime.js)
       state.recording = {
         id: meta.id,
         startedAt: Date.now(),
