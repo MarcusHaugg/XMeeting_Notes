@@ -17,6 +17,9 @@ const API_REVISION = process.env.GEMINI_API_REVISION || '2026-05-20';
 export const MODELS = {
   transcribe: process.env.TRANSCRIBE_MODEL || 'gemini-3.5-transcribe',
   summary: process.env.SUMMARY_MODEL || 'gemini-3.8-flash',
+  // Reserva para o resumo quando o modelo principal está sobrecarregado (503). Em 01/12/2026 os
+  // Flash (3.5 a 3.8) davam 503 por horas numa chave gratuita, enquanto os Flash-Lite respondiam.
+  summaryFallback: process.env.SUMMARY_FALLBACK_MODEL ?? 'gemini-3.5-flash-lite',
 };
 
 const sleep = (ms, signal) =>
@@ -30,8 +33,11 @@ const sleep = (ms, signal) =>
 
 const withTimeout = (signal, ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
-// Na cota gratuita o Gemini limita os pedidos por minuto (resposta 429): espera e tenta de novo.
-const RETRY_WAITS_MS = [5_000, 15_000, 30_000, 60_000];
+// Respostas que valem esperar e tentar de novo:
+//   429: na cota gratuita o Gemini limita os pedidos por minuto;
+//   503: o modelo está sobrecarregado no Google ("high demand"). Tenta menos vezes, porque o resumo
+//        ainda tem o modelo reserva e a transcrição não deve ficar parada minutos a fio.
+const RETRY_WAITS_MS = { 429: [5_000, 15_000, 30_000, 60_000], 503: [5_000, 15_000] };
 
 async function request(pathname, { apiKey, method = 'POST', headers = {}, body, timeoutMs = 10 * 60_000, signal } = {}) {
   if (!apiKey) throw new HttpError(500, 'Chave do Gemini não configurada.');
@@ -42,10 +48,11 @@ async function request(pathname, { apiKey, method = 'POST', headers = {}, body, 
       body,
       signal: withTimeout(signal, timeoutMs),
     });
-    if (res.status !== 429 || attempt >= RETRY_WAITS_MS.length) return res;
+    const waits = RETRY_WAITS_MS[res.status];
+    if (!waits || attempt >= waits.length) return res;
     const retryAfter = Number(res.headers.get('retry-after')) * 1000;
     await res.body?.cancel();
-    await sleep(retryAfter > 0 ? Math.min(retryAfter, 120_000) : RETRY_WAITS_MS[attempt], signal);
+    await sleep(retryAfter > 0 ? Math.min(retryAfter, 120_000) : waits[attempt], signal);
   }
 }
 
@@ -61,6 +68,9 @@ async function readJson(res, what) {
     const detail = data?.error?.message || text.slice(0, 300) || res.statusText;
     if (res.status === 429) {
       throw new HttpError(429, `Limite de uso do Gemini atingido nesta chave. Tente mais tarde ou use uma chave com faturamento. (${detail})`);
+    }
+    if (res.status === 503) {
+      throw new HttpError(503, `O Gemini está sobrecarregado agora (problema do lado do Google). Tente de novo em alguns minutos. (${detail})`);
     }
     if (res.status === 400 && /api key/i.test(detail)) throw new HttpError(401, 'A chave do Gemini é inválida.');
     if (res.status === 403) throw new HttpError(403, `A chave do Gemini não tem permissão para isso: ${detail}`);
@@ -242,19 +252,32 @@ export async function transcribeAudio(audio, { apiKey, signal, mimeType = 'audio
 // ------------------------------------------------------------------ resumo
 
 export async function summarizeTranscript(input, { apiKey, signal } = {}) {
-  const data = await interact(
-    {
-      model: MODELS.summary,
-      input: summaryPrompt(input),
-      response_format: { type: 'text', mime_type: 'application/json', schema: SUMMARY_SCHEMA },
-    },
-    { apiKey, signal, revision: true }
-  );
+  const ask = (model) =>
+    interact(
+      {
+        model,
+        input: summaryPrompt(input),
+        response_format: { type: 'text', mime_type: 'application/json', schema: SUMMARY_SCHEMA },
+      },
+      { apiKey, signal, revision: true }
+    );
+
+  let model = MODELS.summary;
+  let data;
+  try {
+    data = await ask(model);
+  } catch (err) {
+    if (err?.status !== 503 || !MODELS.summaryFallback || MODELS.summaryFallback === model) throw err;
+    console.warn(`${model} sobrecarregado; resumindo com ${MODELS.summaryFallback}.`);
+    model = MODELS.summaryFallback;
+    data = await ask(model);
+  }
+
   let summary;
   try {
     summary = parseSummaryText(outputText(data));
   } catch {
     throw new HttpError(502, 'O Gemini devolveu um resumo em formato inesperado. Tente de novo.');
   }
-  return { summary, model: MODELS.summary, usage: usageOf(data) };
+  return { summary, model, usage: usageOf(data) };
 }
