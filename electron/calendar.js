@@ -122,7 +122,7 @@ export function clearCalendarCache() {
 }
 
 /** Só para capturas de tela no desenvolvimento: compromissos de exemplo, sem chamar o Google. */
-export function useFakeCalendarForScreenshots({ meetingNow = false } = {}) {
+export function useFakeCalendarForScreenshots({ meetingNow = false, endingSoon = false } = {}) {
   const at = (dayOffset, h, m) => {
     const d = new Date();
     d.setDate(d.getDate() + dayOffset);
@@ -139,6 +139,11 @@ export function useFakeCalendarForScreenshots({ meetingNow = false } = {}) {
   if (meetingNow) {
     const now = Date.now();
     fake.push({ id: 'f0', title: 'Reunião de teste agora', start: new Date(now + 20_000).toISOString(), end: new Date(now + 30 * 60_000).toISOString(), allDay: false, link: { kind: 'meet', url: 'https://meet.google.com/xyz-test' }, attendees: people('Você', 'Ana Souza') });
+  }
+  if (endingSoon) {
+    // --overtime-test: reunião em andamento que termina em 12 s.
+    const now = Date.now();
+    fake.push({ id: 'f9', title: 'Reunião que vai passar do horário', start: new Date(now - 30 * 60_000).toISOString(), end: new Date(now + 12_000).toISOString(), allDay: false, link: { kind: 'meet', url: 'https://meet.google.com/xyz-over' }, attendees: people('Você', 'Ana Souza') });
   }
   fake.sort((a, b) => a.start.localeCompare(b.start));
 }

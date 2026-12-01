@@ -11,6 +11,10 @@
 //   --check-update   com --screenshot: procura atualização antes das capturas (só no app empacotado)
 //   --auto-record-test com --screenshot e --fake-user: liga "gravar sozinho" e confere que a reunião
 //                    falsa que começa em 20 s é gravada sem clique; depois para
+//   --overtime-test  com --screenshot e --fake-user: grava por "Nova reunião" durante um compromisso
+//                    que termina em 12 s; confere a pergunta "continuar gravando?", clica em
+//                    Continuar, deixa a 2ª pergunta sem resposta e confere que a gravação parou
+//                    sozinha (tempos encurtados: 20 s para responder, 30 s até perguntar de novo)
 //   --keep           não apaga a reunião de teste no final
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,6 +69,41 @@ export async function run({ app, win, transcriber, setQuitting }) {
       await sleep(800);
       console.log('[dev] clicou em Gravar:', clicked, '· aviso fechou:', popup.isDestroyed());
     }
+    setQuitting();
+    app.exit(0);
+    return;
+  }
+
+  if (has('overtime-test')) {
+    const t0 = Date.now();
+    const at = () => `${((Date.now() - t0) / 1000).toFixed(0)}s`;
+    await win.webContents.executeJavaScript('window.__record(null)', true); // "Nova reunião", sem escolher compromisso
+    let rec = null;
+    while (!rec && Date.now() - t0 < 15_000) {
+      await sleep(500);
+      rec = (await store.list()).find((m) => m.status === 'recording');
+    }
+    if (!rec) throw new Error('não começou a gravar');
+    const bar = () => win.webContents.executeJavaScript(`(() => { const o = document.querySelector('#rec-overtime'); return o && !o.hidden ? o.textContent : null; })()`, true);
+    const waitBar = async (want, limit) => {
+      const s = Date.now();
+      while (Date.now() - s < limit) {
+        if (Boolean(await bar()) === want) return true;
+        await sleep(500);
+      }
+      return false;
+    };
+    console.log(`[dev] ${at()} gravando "${rec.title}"; o compromisso termina em 12 s`);
+    console.log(`[dev] ${at()} 1ª pergunta apareceu: ${await waitBar(true, 20_000)} · barra: ${await bar()}`);
+    await sleep(3000);
+    await shot('passou-do-horario.png');
+    await win.webContents.executeJavaScript(`document.querySelector('#rec-bar [data-rec="continue"]').click()`, true);
+    console.log(`[dev] ${at()} clicou em Continuar gravando · contagem sumiu: ${await waitBar(false, 3000)}`);
+    console.log(`[dev] ${at()} 2ª pergunta (30 s depois): ${await waitBar(true, 40_000)}`);
+    const meta = await waitFor(rec.id, (m) => m && m.status !== 'recording' && m.status !== 'finalizing');
+    console.log(`[dev] ${at()} sem resposta: parou sozinha · status=${meta.status} duração=${meta.durationSec}s`);
+    await shot('parou-sozinha.png');
+    if (!has('keep')) await store.remove(rec.id);
     setQuitting();
     app.exit(0);
     return;

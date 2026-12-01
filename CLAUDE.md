@@ -57,6 +57,10 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
   `MacCatapCaptureAllDevices`. Linux: `electron/linux-capture.js` grava com o `parec` o monitor de
   TODAS as saídas e, no fim, fica com a captura que mais ouviu fala (a dele ou a do Chromium).
 - `electron/audio-health.js`: mede o sinal das trilhas e avisa quando o "Outros" ficou mudo.
+- `electron/overtime.js`: "continuar gravando?" no fim do horário da agenda (ou do compromisso em
+  andamento, se gravou por "Nova reunião") e após 15 min de silêncio depois de ter havido conversa;
+  sem resposta em 5 min, para e salva; quem continua é perguntado de novo a cada 15 min. Teste
+  rápido: `--overtime-test` (com `--screenshot` e `--fake-user`).
 - `electron/auth.js`: login Google (navegador + PKCE + loopback); a permissão da agenda é pedida à parte.
 - `electron/calendar.js`: Google Agenda; `startMeetingWatcher` confere a cada 30 s (lista de até 1 min)
   e avisa de 1 min antes a 5 min depois do início, para reuniões com link ou 2+ participantes.

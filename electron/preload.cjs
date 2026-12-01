@@ -20,6 +20,7 @@ const EVENTS = new Set([
   'auth:changed',
   'recording:force-stop',
   'rec:system-level',
+  'rec:overtime',
   'update:changed',
 ]);
 
@@ -65,6 +66,8 @@ contextBridge.exposeInMainWorld('api', {
     chunk: (id, track, bytes) => ipcRenderer.send('rec:chunk', id, track, bytes),
     stop: (id, audioStats) => invoke('rec:stop', id, audioStats),
     permissions: () => invoke('rec:permissions'),
+    keepRecording: (id) => invoke('rec:keep-recording', id),
+    levels: (id, levels) => ipcRenderer.send('rec:levels', id, levels),
     openPrivacy: (kind) => invoke('rec:open-privacy', kind),
   },
   transcript: {

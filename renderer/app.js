@@ -734,6 +734,8 @@
       ${meter('mic', 'Você')}
       ${meter('system', 'Outros')}
       <span id="rec-hint" class="rec-hint" hidden>${esc(silentSystemHint())}</span>
+      <span id="rec-overtime" class="rec-overtime" hidden></span>
+      <button class="btn small primary" data-rec="continue" hidden>Continuar gravando</button>
       <button class="btn small" data-rec="open">Abrir notas</button>
       <button class="btn small stop" data-rec="stop">■ Parar</button>`;
     bar.hidden = false;
@@ -752,9 +754,26 @@
       if (el) el.style.width = `${Math.min(100, Math.sqrt(level) * 260)}%`;
     }
     accumulateSignal(r.signal, levels);
+    // Uma vez por segundo, o maior volume de cada trilha vai para o processo principal, que percebe
+    // quando a reunião ficou em silêncio (saiu da chamada e esqueceu de parar).
+    r.levelPeak = { mic: Math.max(r.levelPeak?.mic ?? 0, levels.mic ?? 0), system: Math.max(r.levelPeak?.system ?? 0, levels.system ?? 0) };
+    if (Date.now() - (r.levelSentAt ?? r.startedAt) >= 1000) {
+      api.recording.levels(r.id, r.levelPeak);
+      r.levelPeak = null;
+      r.levelSentAt = Date.now();
+    }
     // Sem som do sistema (mudo, saída de áudio errada...): avisa em vez de gravar metade da reunião.
     if ((levels.system ?? 0) > 0.0005) r.systemSignalSeen = true;
     const hint = $('#rec-hint');
+    // Reunião que passou do horário da agenda: contagem até parar sozinha (overtime.js).
+    const overtime = $('#rec-overtime');
+    if (overtime) {
+      const left = r.overtimeDeadline ? Math.max(0, (r.overtimeDeadline - Date.now()) / 1000) : null;
+      overtime.hidden = left === null;
+      if (left !== null) overtime.textContent = `${r.overtimeReason === 'quiet' ? 'Sem conversa' : 'Passou do horário'}: para em ${fmtClock(left)}`;
+      const keep = $('#rec-bar [data-rec="continue"]');
+      if (keep) keep.hidden = left === null;
+    }
     if (hint) hint.hidden = !((r.capture.hasSystemAudio || r.nativeSystem) && !r.systemSignalSeen && Date.now() - r.startedAt > 20_000);
   }
 
@@ -1072,6 +1091,7 @@
     const btn = e.target.closest('[data-rec]');
     if (!btn || !state.recording) return;
     if (btn.dataset.rec === 'stop') stopRecording();
+    if (btn.dataset.rec === 'continue' && state.recording) api.recording.keepRecording(state.recording.id);
     if (btn.dataset.rec === 'open') {
       state.tab = 'notes';
       openMeeting(state.recording.id);
@@ -1214,6 +1234,11 @@
     else showLogin('Sua sessão terminou. Entre de novo para continuar.');
   });
   api.on('recording:force-stop', () => stopRecording());
+  api.on('rec:overtime', ({ id, deadline, reason } = {}) => {
+    if (state.recording?.id !== id) return;
+    state.recording.overtimeDeadline = deadline ?? null;
+    state.recording.overtimeReason = reason ?? null;
+  });
   api.on('rec:system-level', (level) => {
     if (state.recording) state.recording.nativeLevel = Number(level) || 0;
   });

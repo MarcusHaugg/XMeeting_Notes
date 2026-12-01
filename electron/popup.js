@@ -1,7 +1,7 @@
 // Avisos do app. No macOS, um app sem a assinatura da Apple manda a notificação do sistema e ela
 // simplesmente não aparece; por isso lá o XMeeting mostra o próprio aviso: uma janelinha no canto
 // superior direito, por cima das outras e sem roubar o foco. Nos outros sistemas, notificação normal.
-import { BrowserWindow, Notification, screen } from 'electron';
+import { BrowserWindow, nativeTheme, Notification, screen } from 'electron';
 
 const WIDTH = 380;
 const HEIGHT = 132;
@@ -50,7 +50,7 @@ function showPopup({ title, body, actions, timeoutMs }) {
     height: HEIGHT,
     show: false,
     frame: false,
-    transparent: true,
+    transparent: process.platform !== 'linux', // no Linux, sem compositor, o transparente vira preto
     resizable: false,
     movable: false,
     minimizable: false,
@@ -60,7 +60,7 @@ function showPopup({ title, body, actions, timeoutMs }) {
     alwaysOnTop: true,
     hasShadow: true,
     type: process.platform === 'darwin' ? 'panel' : undefined, // clicável sem ativar o app
-    backgroundColor: '#00000000',
+    backgroundColor: process.platform === 'linux' ? (nativeTheme.shouldUseDarkColors ? '#23242a' : '#ffffff') : '#00000000',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
   win.setAlwaysOnTop(true, 'floating');
@@ -91,9 +91,11 @@ function showPopup({ title, body, actions, timeoutMs }) {
 /**
  * Mostra um aviso. actions: [{ label, primary?, onClick? }]; onClick (sem actions) = clicar no aviso.
  * timeoutMs: some sozinho depois disso (0 = só fecha num botão).
+ * ownWindow: usa a janelinha própria também no Windows/Linux (para perguntas que não podem sumir
+ * no "Não perturbe" do sistema). Devolve algo com .close().
  */
-export function notifyUser({ title, body = '', onClick = null, actions = null, timeoutMs = 15_000 }) {
-  if (process.platform === 'darwin') {
+export function notifyUser({ title, body = '', onClick = null, actions = null, timeoutMs = 15_000, ownWindow = false }) {
+  if (process.platform === 'darwin' || ownWindow) {
     const list = actions ?? [{ label: 'Fechar' }, ...(onClick ? [{ label: 'Abrir', primary: true, onClick }] : [])];
     return showPopup({ title, body, actions: list, timeoutMs });
   }

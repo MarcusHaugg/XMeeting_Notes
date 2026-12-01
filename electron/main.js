@@ -26,6 +26,7 @@ import { audioProblem, cleanAudioStats } from './audio-health.js';
 import { adoptBestSystemTrack, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
+import { ongoingEvent, OvertimeWatcher, QuietDetector } from './overtime.js';
 import { exportAudioFile, finalizeAudio, probeDuration } from './media.js';
 import { Summarizer } from './summarizer.js';
 import { Transcriber } from './transcriber.js';
@@ -94,7 +95,9 @@ async function start() {
   if (app.commandLine.hasSwitch('screenshot') && app.commandLine.hasSwitch('fake-user')) {
     const calendar = !app.commandLine.hasSwitch('fake-no-calendar');
     useFakeUserForScreenshots(app.commandLine.getSwitchValue('fake-user'), { calendar });
-    if (calendar) useFakeCalendarForScreenshots({ meetingNow: app.commandLine.hasSwitch('auto-record-test') });
+    if (calendar) {
+      useFakeCalendarForScreenshots({ meetingNow: app.commandLine.hasSwitch('auto-record-test'), endingSoon: app.commandLine.hasSwitch('overtime-test') });
+    }
   }
   startMeetingWatcher({
     enabled: () => (getSettings().notifyMeetings || getSettings().autoRecordMeetings) && !recording,
@@ -342,6 +345,8 @@ function registerIpc() {
   ipcMain.on('rec:chunk', (_event, id, track, data) => writeChunk(id, track, data));
   handle('rec:stop', stopRecording);
   handle('rec:permissions', capturePermissions);
+  handle('rec:keep-recording', (id) => keepRecording(id));
+  ipcMain.on('rec:levels', (_event, id, levels) => onRecordingLevels(id, levels));
   handle('rec:open-privacy', (kind) => openPrivacySettings(kind));
 
   handle('transcript:start', (id, options = {}) => {
@@ -463,6 +468,7 @@ async function startRecording({ hasSystemAudio, eventId, systemError = null } = 
   const meta = await store.create({ hasSystemAudio, event });
   recording = { id: meta.id, streams: {}, blocker: powerSaveBlocker.start('prevent-app-suspension'), native: null };
   refreshTray();
+  startOvertimeWatch(meta.id, event, eventId).catch((err) => console.warn('Aviso de fim da reunião indisponível:', err.message));
 
   // Linux: captura própria de todas as saídas de som (fones Bluetooth/USB), além da do Chromium.
   let nativeProblem = null;
@@ -498,11 +504,96 @@ function writeChunk(id, track, data) {
   stream.write(buf);
 }
 
+/**
+ * A reunião acabou e a gravação continua? Pergunta "continuar gravando?" e para sozinha sem resposta
+ * em 5 min (overtime.js). Motivos: o horário de fim da agenda (sem compromisso escolhido, vale o que
+ * está acontecendo agora) e 15 min de silêncio depois de ter havido conversa (saiu da chamada antes).
+ */
+async function startOvertimeWatch(id, event, eventId) {
+  let ev = event;
+  if (!ev && !eventId) {
+    const { events } = await listEvents({ days: 1, maxAgeMs: 10 * 60_000 }).catch(() => ({ events: [] }));
+    ev = ongoingEvent(events);
+  }
+  if (recording?.id !== id) return;
+  const current = recording;
+  const scheduled = ev?.end && !ev.allDay ? ev : null;
+  const test = app.commandLine.hasSwitch('overtime-test'); // desenvolvimento: tempos em segundos
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  current.quiet = new QuietDetector(test ? { quietMs: 12_000, minTalkSec: 2 } : {});
+  current.overtime = new OvertimeWatcher({
+    endsAt: scheduled?.end ?? null,
+    ...(test ? { answerMs: 20_000, askAgainMs: 30_000 } : {}),
+    onAsk: ({ deadline, reason }) => {
+      const quiet = reason === 'quiet';
+      closePopup(current.overtimePopup);
+      current.overtimePopup = notifyUser({
+        title: quiet ? 'Parece que a reunião acabou. Continuar gravando?' : 'A reunião passou do horário. Continuar gravando?',
+        body: quiet
+          ? `Ninguém fala há ${test ? 'alguns segundos' : '15 minutos'}. Sem resposta, a gravação para e é salva às ${hhmm(deadline)}.`
+          : `"${scheduled.title}" terminou na agenda. Sem resposta, a gravação para e é salva às ${hhmm(deadline)}.`,
+        actions: [
+          { label: 'Parar agora', onClick: () => stopFromOutside(id) },
+          { label: 'Continuar gravando', primary: true, onClick: () => keepRecording(id) },
+        ],
+        timeoutMs: deadline - Date.now(),
+        ownWindow: true,
+      });
+    },
+    onCountdown: (deadline) => notify('rec:overtime', { id, deadline, reason: current.overtime?.reason ?? null }),
+    onStop: (reason) => {
+      closePopup(current.overtimePopup);
+      stopFromOutside(id);
+      notifyUser({
+        title: 'Gravação encerrada e salva',
+        body:
+          reason === 'quiet'
+            ? 'A reunião ficou em silêncio e ninguém pediu para continuar gravando.'
+            : `"${scheduled?.title ?? 'A reunião'}" passou do horário da agenda e ninguém pediu para continuar gravando.`,
+        onClick: focusWindow,
+        timeoutMs: 60_000,
+      });
+    },
+  });
+}
+
+/** Volume das trilhas (a interface manda 1 vez por segundo): silêncio longo pergunta se acabou. */
+function onRecordingLevels(id, levels) {
+  if (recording?.id !== id || !recording.quiet || !levels || typeof levels !== 'object') return;
+  const clean = { mic: Number(levels.mic) || 0, system: Number(levels.system) || 0 };
+  if (recording.quiet.update(clean, 1)) recording.overtime?.askNow('quiet');
+}
+
+/** Fecha um aviso que pode já ter fechado sozinho (janela destruída). */
+function closePopup(popup) {
+  try {
+    if (popup && !popup.isDestroyed?.()) popup.close();
+  } catch {
+    /* já fechado */
+  }
+}
+
+/** "Continuar gravando" (no aviso ou na barra de gravação). */
+function keepRecording(id) {
+  if (recording?.id !== id) return;
+  recording.overtime?.keepRecording();
+  closePopup(recording.overtimePopup);
+  recording.overtimePopup = null;
+}
+
+/** Para a gravação pela interface (que junta os últimos pedaços e chama rec:stop). */
+function stopFromOutside(id) {
+  if (recording?.id !== id) return;
+  notify('recording:force-stop');
+}
+
 async function stopRecording(id, rawAudioStats = null) {
   if (!recording || recording.id !== id) throw new Error('Nenhuma gravação em andamento.');
   const current = recording;
   recording = null;
   refreshTray();
+  current.overtime?.cancel();
+  closePopup(current.overtimePopup);
   await Promise.all(Object.values(current.streams).map((s) => new Promise((resolve) => s.end(resolve))));
   await current.native?.stop().catch((err) => console.warn('Captura própria do Linux:', err.message));
   powerSaveBlocker.stop(current.blocker);
