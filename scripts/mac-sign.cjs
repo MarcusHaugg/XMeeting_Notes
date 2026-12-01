@@ -20,6 +20,8 @@ exports.default = async function macSign(context) {
   const password = process.env.MAC_SIGN_PASSWORD ?? '';
   if (!p12) {
     console.log('  • mac-sign: sem MAC_SIGN_P12, fica a assinatura ad-hoc');
+    // Aviso visível na página pública da execução (dá para conferir sem login).
+    if (process.env.GITHUB_ACTIONS) console.log('::warning title=Assinatura do Mac::Sem o segredo MAC_SIGN_P12: o app do Mac saiu com a assinatura ad-hoc (a permissão de gravar o som se perde a cada atualização).');
     return;
   }
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
@@ -39,7 +41,9 @@ exports.default = async function macSign(context) {
     // --deep assina por dentro (frameworks, apps auxiliares) com o identificador de cada um.
     run('codesign', ['--force', '--deep', '--timestamp=none', '--keychain', keychain, '--sign', hash, app]);
     const requirement = execFileSync('codesign', ['-d', '-r-', app], { stdio: ['ignore', 'pipe', 'pipe'] });
-    console.log(`  • mac-sign: assinado (${String(requirement).trim().split('\n').pop()})`);
+    const designated = String(requirement).trim().split('\n').pop();
+    console.log(`  • mac-sign: assinado (${designated})`);
+    if (process.env.GITHUB_ACTIONS) console.log(`::notice title=Assinatura do Mac::Assinado com o certificado próprio (${designated})`);
   } finally {
     try {
       run('security', ['delete-keychain', keychain]);
