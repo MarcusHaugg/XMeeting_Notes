@@ -243,6 +243,7 @@
             <button class="link-btn danger" data-action="delete">Excluir</button>
           </div>
           <div id="m-people" class="people" hidden></div>
+          <div id="m-audio-warning" class="notice" hidden></div>
           <div id="player" class="player" hidden></div>
         </header>
         <div class="tabs" role="tablist">
@@ -301,6 +302,12 @@
     const length = live ? 'gravando agora' : m.status === 'finalizing' ? 'salvando o áudio...' : fmtDuration(m.durationSec);
     el.textContent = [dayLabel(m.createdAt), timeLabel(m.createdAt), length, m.hasSystemAudio ? 'microfone + áudio do sistema' : 'só microfone'].join(' · ');
     const people = (m.calendarEvent?.attendees ?? []).filter((a) => !a.self).map((a) => a.name);
+    const warn = $('#m-audio-warning');
+    if (warn) {
+      const html = audioProblemNotice(m);
+      warn.hidden = !html;
+      warn.innerHTML = html;
+    }
     const pe = $('#m-people');
     pe.hidden = people.length === 0;
     pe.textContent = people.length
@@ -558,7 +565,7 @@
       capture = await MNRecorder.startCapture();
       const meta = await api.recording.start({ hasSystemAudio: capture.hasSystemAudio, eventId });
       capture.start((track, bytes) => api.recording.chunk(meta.id, track, bytes));
-      state.recording = { id: meta.id, startedAt: Date.now(), capture, stopping: false };
+      state.recording = { id: meta.id, startedAt: Date.now(), capture, stopping: false, signal: newSignalStats() };
 
       capture.onSystemEnded(() =>
         toast('O áudio do sistema parou de ser capturado (o dispositivo de som mudou?). O microfone continua gravando.', 'warn', 0)
@@ -600,7 +607,7 @@
     }
     clearInterval(tickTimer);
     try {
-      await api.recording.stop(r.id);
+      await api.recording.stop(r.id, signalReport(r));
     } catch (err) {
       toast(`Erro ao salvar a gravação: ${err.message}`, 'error', 0);
     }
@@ -613,6 +620,52 @@
     if (!state.selectedId) renderAgenda(); // libera de novo os botões "Gravar"
     toast('Reunião salva. Para ter o texto e o resumo, abra a aba Transcrição ou Resumo.');
     if (!state.user) showLogin('Sua sessão terminou. Entre de novo para transcrever e resumir.');
+  }
+
+  // ------------------------------------------------------------ sinal de áudio da gravação
+  // A trilha do sistema pode abrir com sucesso e só entregar silêncio (visto no Linux). Medimos,
+  // a cada tick (120 ms), quanto tempo cada trilha teve som de verdade e o pico de volume.
+  const ACTIVE_LEVEL = 0.002;
+  const TICK_SEC = 0.12;
+  const newSignalStats = () => ({ mic: { peak: 0, active: 0 }, system: { peak: 0, active: 0 } });
+  function accumulateSignal(stats, levels) {
+    for (const name of ['mic', 'system']) {
+      const level = levels[name];
+      if (level === undefined) continue;
+      stats[name].peak = Math.max(stats[name].peak, level);
+      if (level > ACTIVE_LEVEL) stats[name].active++;
+    }
+  }
+  function signalReport(r) {
+    const has = (name) => r.capture.trackNames.includes(name);
+    const track = (name) => (has(name) ? { peak: r.signal[name].peak, activeSec: r.signal[name].active * TICK_SEC } : null);
+    return { seconds: (Date.now() - r.startedAt) / 1000, systemSource: r.capture.systemSource, mic: track('mic'), system: track('system') };
+  }
+  /** O que fazer quando o "Outros" fica mudo: depende do sistema, porque a causa muda. */
+  function silentSystemHint() {
+    if (api.platform === 'linux') return 'não estou ouvindo as outras pessoas: a chamada está tocando em outra saída de áudio?';
+    if (api.platform === 'darwin') return 'não estou ouvindo as outras pessoas: o som da chamada está saindo pelo computador?';
+    return 'sem som do sistema: o Windows está no mudo?';
+  }
+  /** Mensagem (HTML) para a reunião que terminou sem captar uma das trilhas; '' se estava tudo bem. */
+  function audioProblemNotice(m) {
+    const platform = m.audioStats?.platform;
+    if (m.audioProblem === 'system-silent') {
+      const how =
+        platform === 'linux'
+          ? 'No Linux o app grava a saída de áudio <b>padrão</b>. Se a chamada tocou em outro dispositivo (fone Bluetooth, HDMI, ou a saída escolhida dentro do Meet/Teams/Zoom), o som não chega. Deixe a chamada tocando na saída padrão (Configurações de som) e grave de novo.'
+          : platform === 'darwin'
+            ? 'Confira se o som da chamada saía pelo computador e se o app tem a permissão "Gravação de Tela e Áudio do Sistema" em Ajustes do Sistema → Privacidade e Segurança.'
+            : 'Confira se o Windows estava no mudo e se a chamada tocava no dispositivo de som padrão.';
+      return `<b>Não captei o som das outras pessoas desta chamada</b>: só a sua voz foi gravada, então a transcrição vai mostrar só "Você". ${how}`;
+    }
+    if (m.audioProblem === 'mic-silent') {
+      return '<b>Não captei a sua voz</b> nesta reunião: só o som da chamada foi gravado. Confira se o microfone certo está selecionado no computador.';
+    }
+    if (m.audioProblem === 'all-silent') {
+      return '<b>Nenhuma das trilhas teve som</b> nesta gravação. Confira o microfone e a saída de áudio do computador.';
+    }
+    return '';
   }
 
   function renderRecBar() {
@@ -632,7 +685,7 @@
       <span class="rec-time" id="rec-time">00:00</span>
       ${meter('mic', 'Você')}
       ${meter('system', 'Outros')}
-      <span id="rec-hint" class="rec-hint" hidden>sem som do sistema: o Windows está no mudo?</span>
+      <span id="rec-hint" class="rec-hint" hidden>${esc(silentSystemHint())}</span>
       <button class="btn small" data-rec="open">Abrir notas</button>
       <button class="btn small stop" data-rec="stop">■ Parar</button>`;
     bar.hidden = false;
@@ -648,7 +701,8 @@
       const el = document.querySelector(`[data-level="${name}"]`);
       if (el) el.style.width = `${Math.min(100, Math.sqrt(level) * 260)}%`;
     }
-    // Com o Windows no mudo, o áudio do sistema chega como silêncio absoluto: avisa em vez de gravar metade da reunião.
+    accumulateSignal(r.signal, levels);
+    // Sem som do sistema (mudo, saída de áudio errada...): avisa em vez de gravar metade da reunião.
     if ((levels.system ?? 0) > 0.0005) r.systemSignalSeen = true;
     const hint = $('#rec-hint');
     if (hint) hint.hidden = !(r.capture.hasSystemAudio && !r.systemSignalSeen && Date.now() - r.startedAt > 20_000);
@@ -1192,6 +1246,8 @@
     info.rawSystemBytes = stopProbe ? await stopProbe() : null;
     info.systemDiagnostics = r.capture.systemDiagnostics();
     info.perSecond = perSecond;
+    info.signal = signalReport(r);
+    info.systemSource = r.capture.systemSource;
     await stopRecording();
     return info;
   };

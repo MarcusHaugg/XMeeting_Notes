@@ -8,6 +8,14 @@ const sec = (s) => Math.round((s * 1000) / 30); // segundos → frames de 30 ms
 const MIN_SPEECH_FRAMES = sec(0.25);
 const MERGE_GAP_FRAMES = sec(1.2); // pausas naturais de até ~1,2 s ficam como estão
 const PAD_FRAMES = sec(0.4); // folga generosa: não corta o começo/fim das palavras
+
+// Limiar de volume (RMS, 0 a 1) para um frame contar como fala. O normal é 0,006 (-44 dB), mas o
+// "Outros" às vezes chega bem baixinho (visto numa gravação no Linux); com um piso fixo ele era
+// descartado inteiro e a transcrição saía só com "Você". Por isso o limiar acompanha o volume da
+// própria trilha: 10% (-20 dB) do nível da fala dela, nunca acima de 0,006 nem abaixo de 0,0015.
+const THRESHOLD_MAX = 0.006;
+const THRESHOLD_MIN = 0.0015; // ~ -56 dB
+const THRESHOLD_SPEECH_RATIO = 0.1;
 // O Gemini Transcribe aceita até 30 min por pedido com horário por palavra; acima disso
 // descarta o resto sem avisar. 25 min deixa margem.
 export const MAX_CHUNK_SECONDS = 25 * 60;
@@ -32,7 +40,9 @@ function speechRegions(rms) {
   const n = rms.length;
   const sorted = Float32Array.from(rms).sort();
   const noiseFloor = sorted[Math.floor(n * 0.1)] || 0;
-  const threshold = Math.max(noiseFloor * 3, 0.006);
+  const speechLevel = sorted[Math.floor(n * 0.95)] || 0;
+  const relative = Math.min(THRESHOLD_MAX, Math.max(THRESHOLD_MIN, speechLevel * THRESHOLD_SPEECH_RATIO));
+  const threshold = Math.max(noiseFloor * 3, relative); // ruído de fundo constante continua sendo ignorado
 
   const runs = [];
   let start = -1;
@@ -125,6 +135,8 @@ export function windowTimeMapper(parts) {
   };
 }
 
+const MAX_GAIN = 24; // ~27 dB: dá para uma fala a -45 dB chegar a um nível que o Gemini entende
+
 /** Monta o áudio de uma parte (trechos colados) e sobe o volume de falas baixas. */
 export function chunkPcm(pcm, parts) {
   let peak = 0;
@@ -132,7 +144,7 @@ export function chunkPcm(pcm, parts) {
     for (let i = a * FRAME; i < b * FRAME && i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
   }
   const p = peak / 32768;
-  const gain = p > 0 && p < 0.3 ? Math.min(8, 0.5 / p) : 1;
+  const gain = p > 0 && p < 0.3 ? Math.min(MAX_GAIN, 0.5 / p) : 1; // falas fracas sobem até ~0,5 do máximo
   const out = new Int16Array(windowFrames(parts) * FRAME);
   let o = 0;
   for (const [a, b] of parts) {

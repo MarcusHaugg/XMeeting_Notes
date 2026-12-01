@@ -22,6 +22,7 @@ import { cancelLogin, currentUser, initAuth, login, logout, useFakeUserForScreen
 import { calendarConnected, clearCalendarCache, listEvents, startMeetingWatcher, useFakeCalendarForScreenshots } from './calendar.js';
 import { canOpenAtLogin, createTray, hasTray, opensAtLogin, refreshTray, setOpenAtLogin, startedAtLogin } from './tray.js';
 import { checkForUpdate, initUpdater, installUpdate, updateState } from './updater.js';
+import { audioProblem, cleanAudioStats } from './audio-health.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
 import { exportAudioFile, finalizeAudio, probeDuration } from './media.js';
@@ -457,14 +458,21 @@ function writeChunk(id, track, data) {
   stream.write(buf);
 }
 
-async function stopRecording(id) {
+async function stopRecording(id, rawAudioStats = null) {
   if (!recording || recording.id !== id) throw new Error('Nenhuma gravação em andamento.');
   const current = recording;
   recording = null;
   refreshTray();
   await Promise.all(Object.values(current.streams).map((s) => new Promise((resolve) => s.end(resolve))));
   powerSaveBlocker.stop(current.blocker);
-  await store.update(id, { status: 'finalizing', endedAt: new Date().toISOString() });
+  // Sinal medido de cada trilha: guardado para diagnosticar ("não captou as outras pessoas?").
+  const audioStats = cleanAudioStats(rawAudioStats);
+  await store.update(id, {
+    status: 'finalizing',
+    endedAt: new Date().toISOString(),
+    audioStats,
+    audioProblem: audioProblem(audioStats),
+  });
   notify('meetings:changed');
 
   if (quitting) {

@@ -34,12 +34,18 @@ function runFfmpeg(args, { stdout = false, input = null } = {}) {
 // mantendo as duas trilhas alinhadas com o relógio real da reunião.
 const ALIGN = 'aresample=async=1:first_pts=0';
 
+// O microfone já passa por controle automático de ganho na captura; o som do sistema (a voz de quem
+// está do outro lado) chega cru e às vezes bem mais baixo (visto no Linux). Sem isso, o áudio final
+// da reunião deixava a outra pessoa quase inaudível. Só no áudio final: a transcrição lê as trilhas originais.
+// Medido com uma fala a -38 dB de pico (60 s): sobe para -9 dB; o chiado de fundo a -75 dB segue inaudível.
+export const SYSTEM_LEVELER = 'dynaudnorm=f=150:g=9:p=0.9:m=30';
+
 /** Junta microfone + sistema em um único arquivo audio.m4a (o "áudio inteiro" da reunião). */
 export async function finalizeAudio(dir) {
   const inputs = [];
   for (const name of ['mic.webm', 'system.webm']) {
     try {
-      if ((await fs.stat(path.join(dir, name))).size > 0) inputs.push(path.join(dir, name));
+      if ((await fs.stat(path.join(dir, name))).size > 0) inputs.push({ name, file: path.join(dir, name) });
     } catch {
       /* trilha não gravada */
     }
@@ -47,13 +53,14 @@ export async function finalizeAudio(dir) {
   if (inputs.length === 0) throw new Error('Nenhum áudio foi gravado.');
 
   const tmp = path.join(dir, 'audio.tmp.m4a');
-  const args = inputs.flatMap((f) => ['-i', f]);
+  const args = inputs.flatMap((i) => ['-i', i.file]);
+  const chain = (i) => (i.name === 'system.webm' ? `${ALIGN},${SYSTEM_LEVELER}` : ALIGN);
   if (inputs.length === 1) {
-    args.push('-af', ALIGN);
+    args.push('-af', chain(inputs[0]));
   } else {
     args.push(
       '-filter_complex',
-      `[0:a]${ALIGN}[a0];[1:a]${ALIGN}[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]`,
+      `[0:a]${chain(inputs[0])}[a0];[1:a]${chain(inputs[1])}[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]`,
       '-map',
       '[out]'
     );

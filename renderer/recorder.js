@@ -1,5 +1,12 @@
 // Captura de áudio: microfone ("Você") e áudio do sistema ("Outros") em trilhas separadas.
-// O áudio do sistema vem do loopback do Windows, liberado pelo processo principal sem diálogo.
+// O áudio do sistema vem do "loopback" do Chromium, liberado pelo processo principal sem diálogo:
+//   - Windows: oficial (tudo que sai nos alto-falantes/fones).
+//   - macOS: funciona (testado no macOS 27 com o Electron 45).
+//   - Linux: NÃO é oficial no Electron. O Chromium grava o monitor da saída PADRÃO do PulseAudio/
+//     PipeWire; se a chamada tocar em outra saída, ou se o loopback não abrir de verdade, a trilha
+//     existe mas só entrega silêncio. O Chromium também esconde as fontes "Monitor" da lista de
+//     dispositivos, então o plano B abaixo quase nunca acha nada. Por isso o app mede o sinal de
+//     cada trilha durante a gravação e avisa quando o "Outros" fica mudo.
 (() => {
   const MIME = 'audio/webm;codecs=opus';
 
@@ -18,6 +25,7 @@
     let display = null;
     let systemTrack = null;
     let systemError = null;
+    let systemSource = 'none'; // 'loopback' | 'monitor' | 'none': de onde veio o áudio do sistema
     try {
       // O vídeo precisa continuar vivo para o Windows seguir entregando o áudio do sistema,
       // então pedimos o mínimo possível (1 quadro/s, baixa resolução) e nunca o usamos.
@@ -26,7 +34,8 @@
         audio: true,
       });
       systemTrack = display.getAudioTracks()[0] ?? null;
-      if (!systemTrack) systemError = 'a captura não trouxe trilha de áudio';
+      if (systemTrack) systemSource = 'loopback';
+      else systemError = 'a captura não trouxe trilha de áudio';
     } catch (err) {
       systemError = `${err.name}: ${err.message}`;
       console.warn('Áudio do sistema indisponível:', err);
@@ -42,7 +51,10 @@
             audio: { deviceId: { exact: monitor.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
           });
           systemTrack = stream.getAudioTracks()[0] ?? null;
-          if (systemTrack) systemError = null;
+          if (systemTrack) {
+            systemError = null;
+            systemSource = 'monitor';
+          }
         }
       } catch (err) {
         console.warn('Monitor de áudio indisponível:', err);
@@ -81,6 +93,7 @@
     return {
       hasMic: Boolean(mic),
       hasSystemAudio: Boolean(systemTrack),
+      systemSource,
       micError: micError ? `${micError.name}: ${micError.message}` : null,
       systemError,
       trackNames: tracks.map((t) => t.name),
