@@ -73,6 +73,10 @@ jobs:
         run: npx electron-builder ${{ matrix.target }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # macOS: certificado próprio (scripts/mac-sign.cjs), para a permissão de gravar o som da
+          # chamada não se perder a cada atualização. Sem os segredos, fica a assinatura ad-hoc.
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
 
       # latest*.yml e *.blockmap: o que o app instalado lê para saber da versão nova e baixar só
       # o que mudou.

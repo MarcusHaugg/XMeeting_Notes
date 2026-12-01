@@ -28,6 +28,22 @@ export const ENGINES = {
 };
 const VAD = { file: 'silero_vad.onnx', url: `${BASE}/asr-models/silero_vad.onnx` };
 
+// Separação das vozes (Participante 1, 2, 3...): onde cada pessoa fala (pyannote, 7 MB) e a
+// "impressão de voz" de cada trecho (CAM++, 28 MB, treinado em chinês e inglês; a voz em si não
+// depende do idioma). Usada com qualquer opção de transcrição, inclusive Gemini e OpenAI.
+export const DIARIZATION = {
+  downloadMb: 35,
+  segmentation: {
+    dir: 'sherpa-onnx-pyannote-segmentation-3-0',
+    file: 'model.int8.onnx',
+    url: `${BASE}/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`,
+  },
+  embedding: {
+    file: '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx',
+    url: `${BASE}/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`, // "recongition": assim mesmo no sherpa-onnx
+  },
+};
+
 let root = null;
 export function initModels(userData) {
   root = path.join(userData, 'models', 'stt');
@@ -50,6 +66,16 @@ export function modelPaths(engine) {
   if (engine === 'fast') return { engine, vad, encoder: p('encoder.int8.onnx'), decoder: p('decoder.int8.onnx'), joiner: p('joiner.int8.onnx'), tokens: p('tokens.txt') };
   return { engine, vad, encoder: p('turbo-encoder.int8.onnx'), decoder: p('turbo-decoder.int8.onnx'), tokens: p('turbo-tokens.txt') };
 }
+
+const diarizationFiles = () => ({
+  segmentation: path.join(root, DIARIZATION.segmentation.dir, DIARIZATION.segmentation.file),
+  embedding: path.join(root, DIARIZATION.embedding.file),
+});
+
+export const diarizationReady = () => Object.values(diarizationFiles()).every((f) => fs.existsSync(f));
+
+/** Caminhos dos modelos da separação de vozes. */
+export const diarizationPaths = () => diarizationFiles();
 
 async function download(url, dest, { signal, onProgress }) {
   const res = await fetch(url, { signal }).catch((err) => {
@@ -107,6 +133,36 @@ export async function ensureModel(engine, { signal, onProgress } = {}) {
     }
     fs.rmSync(path.join(root, e.dir, 'test_wavs'), { recursive: true, force: true }); // exemplos do pacote
     if (!ready(engine)) throw new Error('O modelo baixado está incompleto. Tente de novo.');
+  })();
+  try {
+    await downloading;
+  } finally {
+    downloading = null;
+  }
+}
+
+/** Garante os modelos da separação de vozes (35 MB, só na primeira vez). */
+export async function ensureDiarizationModels({ signal, onProgress } = {}) {
+  if (diarizationReady()) return;
+  while (downloading) await downloading.catch(() => {});
+  if (diarizationReady()) return;
+  downloading = (async () => {
+    fs.mkdirSync(root, { recursive: true });
+    const files = diarizationFiles();
+    if (!fs.existsSync(files.embedding)) {
+      await download(DIARIZATION.embedding.url, `${files.embedding}.part`, { signal, onProgress: (p) => onProgress?.(p * 0.8) });
+      fs.renameSync(`${files.embedding}.part`, files.embedding);
+    }
+    if (!fs.existsSync(files.segmentation)) {
+      const archive = path.join(root, `${DIARIZATION.segmentation.dir}.tar.bz2.part`);
+      try {
+        await download(DIARIZATION.segmentation.url, archive, { signal, onProgress: (p) => onProgress?.(0.8 + p * 0.2) });
+        await extract(archive, root);
+      } finally {
+        fs.rmSync(archive, { force: true });
+      }
+    }
+    if (!diarizationReady()) throw new Error('Os modelos de separação de vozes baixados estão incompletos.');
   })();
   try {
     await downloading;

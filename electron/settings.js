@@ -15,7 +15,7 @@ export const TRANSCRIBER_KEYS = ['local-fast', 'local-quality', 'gemini', 'opena
 // Quem resume: "auto" escolhe o primeiro disponível (veja ai.js).
 export const SUMMARIZER_KEYS = ['auto', 'gemini', 'openai', 'claude', 'ollama'];
 
-// diarize: separar as vozes da trilha "Outros" em Participante 1, 2... (só no Gemini, experimental)
+// diarize: separar as vozes em Participante 1, 2... (no computador, com qualquer opção de transcrição)
 // notifyMeetings: avisar quando uma reunião da Google Agenda começar
 // autoRecordMeetings: começar a gravar sozinho quando uma reunião da agenda começar (parar é manual)
 // ollamaModel: modelo do Ollama para o resumo local ("" = o primeiro instalado)

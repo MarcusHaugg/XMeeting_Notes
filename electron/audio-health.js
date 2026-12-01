@@ -26,7 +26,7 @@ export function cleanAudioStats(raw, platform = process.platform) {
   const mic = cleanTrack(raw.mic);
   const system = cleanTrack(raw.system);
   if (!mic && !system) return null;
-  const source = ['loopback', 'monitor', 'none'].includes(raw.systemSource) ? raw.systemSource : 'none';
+  const source = ['loopback', 'monitor', 'native', 'none'].includes(raw.systemSource) ? raw.systemSource : 'none';
   return { platform, seconds: Math.round(num(raw.seconds, 24 * 3600)), systemSource: source, mic, system };
 }
 

@@ -52,6 +52,11 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
 ## Mapa do código
 
 - `electron/main.js`: janela, IPC, gravação (escreve os pedaços a cada segundo), agenda, avisos, ícone.
+- Som das outras pessoas ("Outros"): Windows/macOS pelo loopback do Chromium com `restrictOwnAudio`
+  (vira `loopbackWithoutChrome`: todos os programas menos o nosso, em qualquer saída/fone) e, no Mac,
+  `MacCatapCaptureAllDevices`. Linux: `electron/linux-capture.js` grava com o `parec` o monitor de
+  TODAS as saídas e, no fim, fica com a captura que mais ouviu fala (a dele ou a do Chromium).
+- `electron/audio-health.js`: mede o sinal das trilhas e avisa quando o "Outros" ficou mudo.
 - `electron/auth.js`: login Google (navegador + PKCE + loopback); a permissão da agenda é pedida à parte.
 - `electron/calendar.js`: Google Agenda; `startMeetingWatcher` confere a cada 30 s (lista de até 1 min)
   e avisa de 1 min antes a 5 min depois do início, para reuniões com link ou 2+ participantes.
@@ -62,6 +67,9 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
   transcreve e quem resume. "Automático" = Gemini → Claude → OpenAI → Ollama. Claude não aceita áudio.
 - `electron/local-stt/`: transcrição no computador (sherpa-onnx; Rápida = Parakeet v3, Máxima
   qualidade = Whisper turbo), modelos baixados no 1º uso em `userData/models/stt`.
+- Participante 1, 2, 3...: `electron/speakers.js` + `local-stt/diarize.js` separam as vozes no
+  computador (sherpa-onnx: pyannote + CAM++, 35 MB baixados no 1º uso) antes de transcrever, com
+  qualquer opção. Online: trilha "Outros"; presencial (só microfone, 2+ vozes): o microfone.
 - `electron/transcriber.js`, `summarizer.js`, `speech.js` (VAD, junção das trilhas), `media.js` (ffmpeg),
   `store.js` (pasta `meetings/<id>/`), `settings.js`, `tray.js`, `dev.js` (automação de testes).
 - `renderer/`: interface (`app.js`, `recorder.js` captura as trilhas). `server/`: backend do plano da
@@ -84,6 +92,12 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
 - O Bash do Claude roda em sandbox: arquivos gravados **fora da pasta do projeto** (Downloads,
   /Applications, até a pasta temporária) podem parecer existir e sumir. Para algo que o Marcus precisa
   ver, grave dentro do projeto (ex.: `dist/`) ou rode sem sandbox, e confirme com ele.
+- macOS: gravar o som da chamada exige "Gravação de Tela e Áudio do Sistema". Rodado pelo terminal
+  do Claude, o app herda a permissão do VS Code: teste de captura no Mac só vale com o app aberto
+  pelo Finder/`open`. Com assinatura ad-hoc o macOS esquece a permissão a cada versão; por isso o
+  build assina com o certificado próprio (`scripts/mac-sign.cjs`, segredos `MAC_SIGN_P12` e
+  `MAC_SIGN_PASSWORD`). Dados de teste dentro de ~/Documents fazem o macOS pedir acesso à pasta
+  Documentos na tela do Marcus: para o app empacotado, use outra pasta.
 - macOS: o app não tem assinatura da Apple. A cada instalação/atualização, liberar em Ajustes →
   Privacidade e Segurança → Abrir Mesmo Assim, ou `xattr -dr com.apple.quarantine "/Applications/XMeeting Notes.app"`.
 - O conector do Google Drive do Claude precisa estar na conta da BI (já esteve na da Univates).

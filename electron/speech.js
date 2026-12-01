@@ -69,27 +69,49 @@ function speechRegions(rms) {
   return regions;
 }
 
+/** Trechos com fala da trilha inteira, em frames de 30 ms: [[início, fim], ...]. */
+export function speechParts(pcm) {
+  const rms = frameRms(pcm);
+  return rms.length ? speechRegions(rms) : [];
+}
+
+/** Quantos segundos de fala (ou som parecido) a trilha tem. 0 para silêncio ou ruído constante. */
+export function speechSeconds(pcm) {
+  const rms = frameRms(pcm);
+  if (rms.length === 0) return 0;
+  return (speechRegions(rms).reduce((sum, [a, b]) => sum + (b - a), 0) * FRAME) / SAMPLE_RATE;
+}
+
 /**
  * Planeja as partes enviadas ao Gemini: os silêncios longos são removidos (não se paga
  * por eles) e os trechos com fala são colados em partes de até MAX_CHUNK_SECONDS.
  * Devolve [[[inicio, fim], ...], ...]: cada parte é uma lista de trechos (em frames).
  */
-export function planChunks(pcm, maxSeconds = MAX_CHUNK_SECONDS) {
+export function planChunks(pcm, maxSeconds = MAX_CHUNK_SECONDS, cuts = []) {
   const rms = frameRms(pcm);
   if (rms.length === 0) return [];
   const max = sec(maxSeconds);
+  // cuts (segundos): onde a pessoa que fala muda. Uma parte nunca atravessa um corte, para cada
+  // parte ter uma pessoa só (a OpenAI devolve só o texto, sem dizer quem falou).
+  const cutFrames = cuts.map((c) => Math.round((c * SAMPLE_RATE) / FRAME)).sort((x, y) => x - y);
+  let nextCut = 0;
   const chunks = [];
   let current = [];
   let length = 0;
   for (const region of speechRegions(rms)) {
     let [a, b] = region;
     while (a < b) {
+      while (nextCut < cutFrames.length && cutFrames[nextCut] <= a) {
+        nextCut++;
+        if (length > 0) length = max; // fecha a parte atual
+      }
       if (length >= max) {
         chunks.push(current);
         current = [];
         length = 0;
       }
-      const take = Math.min(b - a, max - length);
+      const limit = nextCut < cutFrames.length ? Math.min(b, cutFrames[nextCut]) : b;
+      const take = Math.min(limit - a, max - length);
       current.push([a, a + take]);
       length += take;
       a += take;

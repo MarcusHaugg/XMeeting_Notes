@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerSaveBlocker, session, shell, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,7 @@ import { calendarConnected, clearCalendarCache, listEvents, startMeetingWatcher,
 import { canOpenAtLogin, createTray, hasTray, opensAtLogin, refreshTray, setOpenAtLogin, startedAtLogin } from './tray.js';
 import { checkForUpdate, initUpdater, installUpdate, updateState } from './updater.js';
 import { audioProblem, cleanAudioStats } from './audio-health.js';
+import { adoptBestSystemTrack, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
 import { exportAudioFile, finalizeAudio, probeDuration } from './media.js';
@@ -53,6 +54,9 @@ app.setPath('userData', userDataDir);
 // Linux: o "loopback" do Electron não é oficial; este recurso do Chromium usa o monitor do
 // PulseAudio/PipeWire. Se não funcionar, a interface procura o dispositivo "Monitor" sozinha.
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'PulseaudioLoopbackForScreenShare');
+// macOS: sem isto o CoreAudio Tap do Chromium só ouve a saída PADRÃO; com fone (Bluetooth, USB)
+// escolhido só no Meet/Teams/Zoom, a voz dos outros não entrava na gravação.
+if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacCatapCaptureAllDevices');
 
 let win = null;
 let recording = null; // { id, streams: { mic, system }, blocker }
@@ -149,6 +153,22 @@ async function start() {
       app.exit(1);
     });
   }
+}
+
+/**
+ * macOS: o som da chamada depende da permissão "Gravação de Tela e Áudio do Sistema". Sem ela a
+ * captura falha em silêncio. Como o app não tem assinatura da Apple, o macOS também "esquece" a
+ * permissão a cada atualização (o app aparece ligado nos Ajustes, mas não vale).
+ */
+function capturePermissions() {
+  if (process.platform !== 'darwin') return { screen: 'granted', microphone: 'granted' };
+  return { screen: systemPreferences.getMediaAccessStatus('screen'), microphone: systemPreferences.getMediaAccessStatus('microphone') };
+}
+
+const PRIVACY_PANES = { screen: 'Privacy_ScreenCapture', microphone: 'Privacy_Microphone', audio: 'Privacy_AudioCapture' };
+function openPrivacySettings(kind = 'screen') {
+  if (process.platform !== 'darwin') return;
+  return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY_PANES[kind] ?? PRIVACY_PANES.screen}`);
 }
 
 function setupPermissions() {
@@ -321,6 +341,8 @@ function registerIpc() {
   handle('rec:start', startRecording);
   ipcMain.on('rec:chunk', (_event, id, track, data) => writeChunk(id, track, data));
   handle('rec:stop', stopRecording);
+  handle('rec:permissions', capturePermissions);
+  handle('rec:open-privacy', (kind) => openPrivacySettings(kind));
 
   handle('transcript:start', (id, options = {}) => {
     requireLogin();
@@ -434,14 +456,32 @@ async function announceMeeting(ev) {
 
 // ---------------------------------------------------------------- gravação
 
-async function startRecording({ hasSystemAudio, eventId } = {}) {
+async function startRecording({ hasSystemAudio, eventId, systemError = null } = {}) {
   requireLogin();
   if (recording) throw new Error('Já existe uma gravação em andamento.');
   const event = await findEvent(eventId).catch(() => null); // sem internet: grava sem os dados da agenda
   const meta = await store.create({ hasSystemAudio, event });
-  recording = { id: meta.id, streams: {}, blocker: powerSaveBlocker.start('prevent-app-suspension') };
+  recording = { id: meta.id, streams: {}, blocker: powerSaveBlocker.start('prevent-app-suspension'), native: null };
   refreshTray();
-  return meta;
+
+  // Linux: captura própria de todas as saídas de som (fones Bluetooth/USB), além da do Chromium.
+  let nativeProblem = null;
+  if (process.platform === 'linux') {
+    nativeProblem = linuxCaptureProblem();
+    if (!nativeProblem) {
+      const native = new SinkMonitorCapture(store.dirOf(meta.id), { onLevel: (level) => notify('rec:system-level', level) });
+      try {
+        await native.start();
+        recording.native = native;
+      } catch (err) {
+        nativeProblem = err.message;
+      }
+    }
+  }
+  const patch = { captureInfo: { systemError: systemError ? String(systemError).slice(0, 300) : null, nativeProblem } };
+  if (recording.native && !hasSystemAudio) patch.hasSystemAudio = true;
+  await store.update(meta.id, patch);
+  return { ...meta, ...patch, nativeSystem: Boolean(recording.native) };
 }
 
 // Os pedaços chegam a cada segundo e vão direto para o disco: se o app fechar
@@ -464,6 +504,7 @@ async function stopRecording(id, rawAudioStats = null) {
   recording = null;
   refreshTray();
   await Promise.all(Object.values(current.streams).map((s) => new Promise((resolve) => s.end(resolve))));
+  await current.native?.stop().catch((err) => console.warn('Captura própria do Linux:', err.message));
   powerSaveBlocker.stop(current.blocker);
   // Sinal medido de cada trilha: guardado para diagnosticar ("não captou as outras pessoas?").
   const audioStats = cleanAudioStats(rawAudioStats);
@@ -482,8 +523,31 @@ async function stopRecording(id, rawAudioStats = null) {
   finalizeMeeting(id); // monta o áudio completo em segundo plano
 }
 
+/** Linux: fica com a melhor captura do som das outras pessoas (a própria ou a do Chromium). */
+async function adoptNativeSystemTrack(id) {
+  const dir = store.dirOf(id);
+  if (!fs.existsSync(path.join(dir, NATIVE_MANIFEST))) return;
+  const pick = await adoptBestSystemTrack(dir).catch((err) => {
+    console.warn('Não consegui juntar a captura própria do Linux:', err.message);
+    return null;
+  });
+  if (!pick) return;
+  const meta = await store.getMeta(id);
+  let stats = meta?.audioStats ?? null;
+  if (stats && pick.source === 'native') {
+    stats = { ...stats, systemSource: 'native', system: { peak: stats.system?.peak ?? 0, activeSec: Math.max(stats.system?.activeSec ?? 0, pick.nativeSec) } };
+  }
+  await store.update(id, {
+    hasSystemAudio: Boolean(meta?.hasSystemAudio) || pick.source === 'native',
+    systemCapture: pick,
+    audioStats: stats,
+    audioProblem: audioProblem(stats),
+  });
+}
+
 async function finalizeMeeting(id) {
   try {
+    await adoptNativeSystemTrack(id);
     await finalizeAudio(store.dirOf(id));
     const durationSec = await probeDuration(store.audioPath(id));
     await store.update(id, { status: 'ready', durationSec, error: null });

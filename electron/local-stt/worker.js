@@ -6,6 +6,7 @@
 import { createRequire } from 'node:module';
 import { decodePcm } from '../media.js';
 import { cleanText } from '../speech.js';
+import { diarizeFile } from './diarize.js';
 
 const require = createRequire(import.meta.url);
 const sherpa = require('sherpa-onnx-node');
@@ -16,13 +17,19 @@ const port = process.parentPort;
 const send = (msg) => port.postMessage(msg);
 
 port.on('message', async ({ data }) => {
-  if (data?.type !== 'run') return;
+  const jobs = { run, diarize };
+  if (!jobs[data?.type]) return;
   try {
-    send({ type: 'result', tracks: await run(data) });
+    send({ type: 'result', result: await jobs[data.type](data) });
   } catch (err) {
     send({ type: 'error', message: err?.message || String(err) });
   }
 });
+
+async function diarize({ path, models, numThreads }) {
+  send({ type: 'progress', stage: 'Separando as vozes dos participantes...', progress: null });
+  return diarizeFile({ path, models, numThreads });
+}
 
 function recognizer({ engine, encoder, decoder, joiner, tokens }, language, numThreads) {
   if (engine === 'fast') {
@@ -92,6 +99,26 @@ function speechSegments(samples, vadModel) {
   return out;
 }
 
+/** Corta os trechos onde a pessoa que fala muda (cuts em segundos), para cada um ter uma pessoa só. */
+function splitAtCuts(segments, cuts = []) {
+  if (!cuts?.length) return segments;
+  const out = [];
+  for (const seg of segments) {
+    const end = seg.start + seg.samples.length / RATE;
+    let from = 0;
+    for (const c of cuts) {
+      if (c <= seg.start || c >= end) continue;
+      const at = Math.round((c - seg.start) * RATE);
+      if (at - from >= RATE * 0.3) {
+        out.push({ start: seg.start + from / RATE, samples: seg.samples.subarray(from, at) });
+        from = at;
+      }
+    }
+    out.push({ start: seg.start + from / RATE, samples: seg.samples.subarray(from) });
+  }
+  return out;
+}
+
 async function run({ files, model, language, numThreads }) {
   const status = (stage, progress = null, etaSec = null) => send({ type: 'progress', stage, progress, etaSec });
 
@@ -102,7 +129,7 @@ async function run({ files, model, language, numThreads }) {
     const pcm = await decodePcm(f.path);
     const samples = new Float32Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
-    tracks.push({ ...f, segments: speechSegments(samples, model.vad) });
+    tracks.push({ ...f, segments: splitAtCuts(speechSegments(samples, model.vad), f.cuts) });
   }
   const total = tracks.reduce((sum, t) => sum + t.segments.reduce((s, seg) => s + seg.samples.length, 0), 0);
   if (total === 0) return tracks.map(({ track, speaker }) => ({ track, speaker, segments: [] }));

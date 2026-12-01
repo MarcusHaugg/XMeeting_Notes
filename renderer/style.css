@@ -17,6 +17,10 @@
   --err-text: #a1262b;
   --me: #4f5bd5;
   --them: #b0581a;
+  --p1: #1e7f5c;
+  --p2: #a23c8f;
+  --p3: #2f6fa8;
+  --p4: #8a6d00;
   --shadow: 0 6px 24px rgba(20, 20, 30, 0.12);
   color-scheme: light;
 }
@@ -41,6 +45,10 @@
     --err-text: #ffb4b6;
     --me: #8b93ff;
     --them: #f0a46a;
+    --p1: #5fd3a6;
+    --p2: #e58ad3;
+    --p3: #7fb6ec;
+    --p4: #e3c24f;
     --shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
     color-scheme: dark;
   }
@@ -237,6 +245,10 @@ button:disabled { cursor: default; opacity: 0.6; }
 .speaker { font-size: 12px; font-weight: 600; }
 .seg.me .speaker { color: var(--me); }
 .seg.them .speaker { color: var(--them); }
+.seg.p1 .speaker { color: var(--p1); }
+.seg.p2 .speaker { color: var(--p2); }
+.seg.p3 .speaker { color: var(--p3); }
+.seg.p4 .speaker { color: var(--p4); }
 
 /* ---------------------------------------------------------------- barra de gravação */
 .rec-bar {
@@ -279,6 +291,7 @@ button:disabled { cursor: default; opacity: 0.6; }
   cursor: pointer;
 }
 .toast.warn { border-left-color: #e59a2e; }
+.toast .toast-action { display: block; margin-top: 8px; }
 .toast.error { border-left-color: var(--rec); background: var(--err-bg); color: var(--err-text); }
 
 /* ---------------------------------------------------------------- configurações */

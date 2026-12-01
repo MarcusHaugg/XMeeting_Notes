@@ -99,6 +99,7 @@
         "NSAudioCaptureUsageDescription": "O XMeeting Notes grava o áudio do sistema para capturar a voz dos outros participantes da reunião."
       }
     },
+    "afterSign": "scripts/mac-sign.cjs",
     "linux": {
       "target": [
         {
