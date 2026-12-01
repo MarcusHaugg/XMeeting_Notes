@@ -212,7 +212,9 @@ export async function transcribeAudio(audio, { apiKey, signal, mimeType = 'audio
     const data = await interact(
       {
         model,
-        input: [{ type: 'file', file_uri: file.uri }],
+        // A documentação mostra {type:'file', file_uri} em alguns exemplos, mas a API recusa esse tipo
+        // (400: "The value 'file' is not supported for 'type' at 'input[0]'"). O que ela aceita é 'audio'.
+        input: [{ type: 'audio', uri: file.uri, mime_type: file.mimeType || mimeType }],
         generation_config: {
           transcription_config: { language_codes: language ? [language] : [], mode },
         },
