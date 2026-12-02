@@ -23,7 +23,7 @@ import { calendarConnected, clearCalendarCache, listEvents, startMeetingWatcher,
 import { canOpenAtLogin, createTray, hasTray, opensAtLogin, refreshTray, setOpenAtLogin, startedAtLogin } from './tray.js';
 import { checkForUpdate, initUpdater, installUpdate, updateState } from './updater.js';
 import { audioProblem, cleanAudioStats } from './audio-health.js';
-import { adoptBestSystemTrack, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
+import { adoptBestSystemTrack, linuxAudioInfo, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
 import { loudByLevel, ongoingEvent, OvertimeWatcher, QuietDetector, VOICE_SECONDS } from './overtime.js';
@@ -346,6 +346,8 @@ function registerIpc() {
   handle('rec:stop', stopRecording);
   handle('rec:permissions', capturePermissions);
   handle('rec:keep-recording', (id) => keepRecording(id));
+  handle('audio-test:start', () => startAudioTest());
+  handle('audio-test:stop', () => stopAudioTest());
   ipcMain.on('rec:levels', (_event, id, levels) => onRecordingLevels(id, levels));
   ipcMain.on('rec:pcm', (_event, id, track, samples) => onRecordingPcm(id, track, samples));
   handle('rec:open-privacy', (kind) => openPrivacySettings(kind));
@@ -492,6 +494,12 @@ async function startRecording({ hasSystemAudio, eventId, systemError = null } = 
   const patch = { captureInfo: { systemError: systemError ? String(systemError).slice(0, 300) : null, nativeProblem } };
   if (recording.native && !hasSystemAudio) patch.hasSystemAudio = true;
   await store.update(meta.id, patch);
+  if (process.platform === 'linux') {
+    // Retrato do som no começo da gravação (saída padrão, saídas, quem está tocando): para diagnosticar.
+    linuxAudioInfo()
+      .then((linux) => store.update(meta.id, { captureInfo: { ...patch.captureInfo, linux } }))
+      .catch(() => {});
+  }
   return { ...meta, ...patch, nativeSystem: Boolean(recording.native) };
 }
 
@@ -642,6 +650,42 @@ function closePopup(popup) {
   } catch {
     /* já fechado */
   }
+}
+
+// ---------------------------------------------------------------- teste de áudio (Configurações)
+// Grava alguns segundos só para medir (nada é salvo): a interface mede microfone e som do sistema;
+// aqui, no Linux, cada saída de som pela captura própria, e um retrato do sistema de som.
+let audioTest = null; // { dir, native }
+
+async function startAudioTest() {
+  await stopAudioTest().catch(() => {});
+  const result = { platform: process.platform, permissions: capturePermissions(), nativeProblem: null, linux: null };
+  if (process.platform === 'linux') {
+    result.linux = await linuxAudioInfo().catch((err) => ({ problem: err.message }));
+    result.nativeProblem = linuxCaptureProblem();
+    if (!result.nativeProblem) {
+      const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'xmeeting-teste-audio-'));
+      const native = new SinkMonitorCapture(dir, { onLevel: (level) => notify('rec:system-level', level) });
+      try {
+        await native.start();
+        audioTest = { dir, native };
+      } catch (err) {
+        result.nativeProblem = err.message;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+  return result;
+}
+
+async function stopAudioTest() {
+  const test = audioTest;
+  audioTest = null;
+  if (!test) return { sinks: [] };
+  await test.native.stop().catch(() => {});
+  const sinks = test.native.stats();
+  fs.rmSync(test.dir, { recursive: true, force: true });
+  return { sinks };
 }
 
 /** "Continuar gravando" (no aviso ou na barra de gravação). */

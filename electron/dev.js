@@ -5,6 +5,7 @@
 //   --screenshot=DIR salva capturas de tela da interface (sozinho: só a tela inicial;
 //                    com --open=ID: as abas de transcrição e resumo dessa reunião)
 //   --settings       com --screenshot: captura também a janela de Configurações
+//   --audio-test     com --settings: clica em "Testar áudio" e mostra o relatório
 //   --fake-user=EMAIL  só com --screenshot: mostra a interface logada, sem sessão real
 //                    (@gmail.com = conta pessoal; outro domínio = conta empresarial), com uma
 //                    agenda de exemplo; --fake-no-calendar mostra a agenda ainda não conectada
@@ -166,6 +167,15 @@ export async function run({ app, win, transcriber, setQuitting }) {
     }
     if (has('settings')) {
       await win.webContents.executeJavaScript('window.__settings()');
+      if (has('audio-test')) {
+        // Clica em "Testar áudio" e espera o resultado (10 s).
+        await win.webContents.executeJavaScript("document.querySelector('#audio-test-btn').click()");
+        await sleep(6000);
+        await shot('teste-audio-gravando.png');
+        await sleep(7000);
+        const report = await win.webContents.executeJavaScript('JSON.stringify(window.__audioTestReport?.() ?? null)');
+        console.log('[dev] teste de áudio:', report);
+      }
       await shot('configuracoes.png');
       await win.webContents.executeJavaScript("document.querySelector('#settings').scrollTop = 620");
       await shot('configuracoes-2.png');

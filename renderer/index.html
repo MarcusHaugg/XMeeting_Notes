@@ -49,6 +49,17 @@
       <h2>Configurações</h2>
 
       <section class="set-section">
+        <h3>Áudio das reuniões</h3>
+        <p class="set-hint">Para conferir antes de uma reunião: coloque o fone que você usa nas chamadas, deixe um vídeo tocando (ex.: YouTube), fale algo e clique em Testar. Nada é gravado.</p>
+        <div class="audio-test">
+          <button class="btn" id="audio-test-btn">Testar áudio (10 s)</button>
+          <span class="meter"><span class="meter-label">Você</span><span class="meter-bar"><i id="audio-test-mic"></i></span></span>
+          <span class="meter"><span class="meter-label">Outros</span><span class="meter-bar"><i id="audio-test-system"></i></span></span>
+        </div>
+        <div id="audio-test-result" class="audio-test-result" hidden></div>
+      </section>
+
+      <section class="set-section">
         <h3>Transcrição</h3>
         <div id="set-transcribers" class="choices" role="radiogroup" aria-label="Opção de transcrição"></div>
         <label class="field">

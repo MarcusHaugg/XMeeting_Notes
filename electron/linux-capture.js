@@ -34,6 +34,57 @@ export function linuxCaptureProblem() {
   return null;
 }
 
+const runText = (cmd, args) =>
+  new Promise((resolve) => {
+    const proc = spawn(cmd, args);
+    let out = '';
+    proc.stdout.on('data', (d) => (out += d));
+    proc.on('error', () => resolve(null));
+    proc.on('close', (code) => resolve(code === 0 ? out : null));
+  });
+
+/**
+ * "pactl list sink-inputs" → programas tocando som agora: [{ index, sink, app, mute, volume }].
+ * (sink = número da saída; o nome vem de "pactl list short sinks".)
+ */
+export function parseSinkInputs(text) {
+  const out = [];
+  let cur = null;
+  for (const line of String(text).split('\n')) {
+    const head = /^Sink Input #(\d+)/.exec(line);
+    if (head) {
+      cur = { index: Number(head[1]), sink: null, app: null, mute: false, volume: null };
+      out.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    const t = line.trim();
+    let m;
+    if ((m = /^Sink: (\d+)/.exec(t))) cur.sink = Number(m[1]);
+    else if ((m = /^Mute: (\w+)/.exec(t))) cur.mute = m[1] === 'yes';
+    else if ((m = /^Volume: .*?(\d+)%/.exec(t))) cur.volume = Number(m[1]);
+    else if ((m = /^application\.name = "(.*)"/.exec(t))) cur.app = m[1];
+  }
+  return out;
+}
+
+/** Retrato do som do Linux, para o teste de áudio e para diagnosticar uma reunião. */
+export async function linuxAudioInfo() {
+  const info = await runText(sh.pactl, ['info']);
+  const shortSinks = (await runText(sh.pactl, ['list', 'short', 'sinks'])) ?? '';
+  const inputs = parseSinkInputs((await runText(sh.pactl, ['list', 'sink-inputs'])) ?? '');
+  const sinkById = new Map(shortSinks.split('\n').filter(Boolean).map((l) => l.split('\t')).map(([id, name, , , state]) => [Number(id), { name, state }]));
+  const field = (name) => new RegExp(`^${name}: (.*)$`, 'm').exec(info ?? '')?.[1]?.trim() ?? null;
+  return {
+    session: process.env.XDG_SESSION_TYPE || null,
+    server: field('Server Name'),
+    defaultSink: field('Default Sink'),
+    sinks: [...sinkById.values()],
+    playing: inputs.map((i) => ({ app: i.app, sink: sinkById.get(i.sink)?.name ?? i.sink, mute: i.mute, volume: i.volume })),
+    problem: info === null ? linuxCaptureProblem() : null,
+  };
+}
+
 /** "pactl list short sinks" → nomes das saídas de som. */
 export function parseSinks(text) {
   return String(text)
@@ -81,6 +132,12 @@ export class SinkMonitorCapture {
     this.levelTimer = null;
     this.count = 0;
     this.failures = new Map(); // saída → quantas vezes o parec caiu em menos de 3 s
+    this.sinkStats = new Map(); // saída → { peak, activeSec, seconds }: para o teste de áudio
+  }
+
+  /** Quanto som cada saída teve: [{ sink, peak, activeSec, seconds }]. */
+  stats() {
+    return [...this.sinkStats.values()].map((s) => ({ ...s, peak: Number(s.peak.toFixed(4)), activeSec: Number(s.activeSec.toFixed(1)), seconds: Number(s.seconds.toFixed(1)) }));
   }
 
   async start() {
@@ -114,12 +171,21 @@ export class SinkMonitorCapture {
   open(sink) {
     const file = `system-sink-${++this.count}.webm`;
     const offsetMs = Date.now() - this.startedAt;
-    const parec = spawn(sh.parec, ['-d', `${sink}.monitor`, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100']);
+    // node.dont-reconnect: no PipeWire, quando a saída some (ex.: o fone Bluetooth troca de perfil),
+    // a gravação seria levada para a entrada padrão, o MICROFONE. Assim ela só termina.
+    const parec = spawn(sh.parec, ['-d', `${sink}.monitor`, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true']);
     const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', 'pipe:0', '-c:a', 'libopus', '-b:a', '32k', '-y', path.join(this.dir, file)]);
     const a = { parec, ffmpeg, level: 0, exited: false };
+    const stat = this.sinkStats.get(sink) ?? { sink, peak: 0, activeSec: 0, seconds: 0 };
+    this.sinkStats.set(sink, stat);
     const openedAt = Date.now();
     parec.stdout.on('data', (d) => {
-      a.level = Math.max(a.level, rms(d));
+      const level = rms(d);
+      a.level = Math.max(a.level, level);
+      const sec = d.length / 2 / RATE;
+      stat.seconds += sec;
+      stat.peak = Math.max(stat.peak, level);
+      if (level > 0.002) stat.activeSec += sec;
       this.onPcm?.(sink, d);
       if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.write(d);
     });

@@ -81,6 +81,10 @@ contextBridge.exposeInMainWorld('api', {
     start: (id) => invoke('summary:start', id),
     copy: (id) => invoke('summary:copy', id),
   },
+  audioTest: {
+    start: () => invoke('audio-test:start'),
+    stop: () => invoke('audio-test:stop'),
+  },
   exportAudio: (id) => invoke('audio:export', id),
   openFolder: (id) => invoke('folder:open', id),
   openDataFolder: () => invoke('folder:open-data'),

@@ -1,0 +1,42 @@
+# Teste do som das reuniões no Linux, com PipeWire e com PulseAudio (scripts/linux-audio-test.sh).
+# Roda só quando alguém clica em "Run workflow" (Actions → Teste de áudio no Linux), ou numa tag.
+# O resultado aparece nos avisos da execução, visíveis sem login.
+name: Teste de áudio no Linux
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  audio:
+    name: som (${{ matrix.server }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [pipewire, pulseaudio]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # O npm ci baixa o ffmpeg do GitHub e às vezes falha por instabilidade: tenta de novo.
+      - name: Instalar dependências
+        run: npm ci || (sleep 20 && npm ci) || (sleep 60 && npm ci)
+
+      - name: Instalar o sistema de som
+        run: |
+          sudo apt-get update -qq
+          if [ "${{ matrix.server }}" = pipewire ]; then
+            sudo apt-get install -y -qq pipewire pipewire-pulse wireplumber pulseaudio-utils
+          else
+            sudo apt-get install -y -qq pulseaudio pulseaudio-utils
+          fi
+          sudo apt-get install -y -qq xvfb dbus-x11 espeak-ng libnss3 libgbm1 libasound2t64
+
+      - name: Gravar uma chamada com fone (saída que não é a padrão)
+        run: bash scripts/linux-audio-test.sh ${{ matrix.server }}

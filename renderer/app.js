@@ -593,6 +593,14 @@
         }
       });
       if (!capture.hasSystemAudio && !meta.nativeSystem) warnNoSystemAudio(meta);
+      else if (api.platform === 'linux' && !meta.nativeSystem) {
+        // A trilha do Chromium no Linux quase sempre sai muda: sem a captura própria, não dá para confiar nela.
+        toast(
+          `O som das outras pessoas pode não ser gravado: ${meta.captureInfo?.nativeProblem ?? 'a captura do Linux não abriu.'} No Terminal: sudo apt install pulseaudio-utils, e reabra o app.`,
+          'warn',
+          0
+        );
+      }
       if (!capture.hasMic) toast('Gravando só o áudio do sistema: o microfone não está disponível.', 'warn', 0);
 
       document.title = '● Gravando — XMeeting Notes';
@@ -934,6 +942,108 @@
     }
   }
 
+  // ------------------------------------------------------------ teste de áudio (Configurações)
+  // Mede por 10 s o microfone e o som do sistema (nada é salvo) e explica o que fazer quando um dos
+  // dois não aparece. No Linux mostra também cada saída de som e quem está tocando em qual.
+  const AUDIO_TEST_MS = 10_000;
+
+  async function runAudioTest() {
+    const btn = $('#audio-test-btn');
+    const out = $('#audio-test-result');
+    if (state.recording || state.starting) return toast('Pare a gravação antes de testar o áudio.', 'warn');
+    btn.disabled = true;
+    out.hidden = true;
+    const stats = { mic: { peak: 0, active: 0 }, system: { peak: 0, active: 0 } };
+    let nativeLevel = 0;
+    state.audioTestNative = (level) => (nativeLevel = level);
+    let info = {};
+    let capture = null;
+    try {
+      info = await api.audioTest.start();
+      capture = await MNRecorder.startCapture();
+      info.capture = { hasMic: capture.hasMic, hasSystemAudio: capture.hasSystemAudio, systemSource: capture.systemSource, systemError: capture.systemError, micError: capture.micError };
+      const started = Date.now();
+      while (Date.now() - started < AUDIO_TEST_MS) {
+        btn.textContent = `Testando... ${Math.ceil((AUDIO_TEST_MS - (Date.now() - started)) / 1000)} s`;
+        const levels = capture.levels();
+        levels.system = Math.max(levels.system ?? 0, nativeLevel);
+        for (const name of ['mic', 'system']) {
+          const v = levels[name] ?? 0;
+          stats[name].peak = Math.max(stats[name].peak, v);
+          if (v > ACTIVE_LEVEL) stats[name].active += TICK_SEC;
+          const bar = $(`#audio-test-${name}`);
+          if (bar) bar.style.width = `${Math.min(100, Math.sqrt(v) * 260)}%`;
+        }
+        await new Promise((r) => setTimeout(r, TICK_SEC * 1000));
+      }
+    } catch (err) {
+      info.error = err.message;
+    } finally {
+      await capture?.stop().catch(() => {});
+      Object.assign(info, await api.audioTest.stop().catch(() => ({ sinks: [] })));
+      state.audioTestNative = null;
+      btn.disabled = false;
+      btn.textContent = 'Testar áudio (10 s)';
+      for (const name of ['mic', 'system']) {
+        const bar = $(`#audio-test-${name}`);
+        if (bar) bar.style.width = '0%';
+      }
+    }
+    info.stats = { mic: { peak: Number(stats.mic.peak.toFixed(4)), activeSec: Number(stats.mic.active.toFixed(1)) }, system: { peak: Number(stats.system.peak.toFixed(4)), activeSec: Number(stats.system.active.toFixed(1)) } };
+    state.audioTestReport = info;
+    out.innerHTML = audioTestHtml(info);
+    out.hidden = false;
+  }
+
+  /** O resultado do teste em português, com o que fazer em cada caso. */
+  function audioTestHtml(info) {
+    const ok = (text) => `<div class="at-row ok">✓ ${text}</div>`;
+    const bad = (text) => `<div class="at-row bad">✗ ${text}</div>`;
+    const rows = [];
+    if (info.error) rows.push(bad(`O teste não conseguiu começar: ${esc(info.error)}`));
+    const mic = info.stats?.mic;
+    rows.push(mic?.activeSec >= 1 ? ok('Sua voz (microfone) está chegando.') : bad('Não ouvi você. Confira se o microfone certo está escolhido no computador e se o app tem permissão de usar o microfone.'));
+    const sys = info.stats?.system;
+    if (sys?.activeSec >= 2) {
+      rows.push(ok('O som do computador (a voz das outras pessoas) está chegando.'));
+    } else {
+      let how;
+      if (api.platform === 'darwin') {
+        how = 'No Mac, ligue o XMeeting Notes em Ajustes do Sistema → Privacidade e Segurança → "Gravação do Áudio do Sistema e da Tela" (a seção de cima) e reabra o app.';
+      } else if (api.platform === 'linux') {
+        how = info.nativeProblem
+          ? `${esc(info.nativeProblem)} No Terminal: <code>sudo apt install pulseaudio-utils</code> e reabra o app.`
+          : 'Confira se o vídeo estava mesmo tocando e não estava no mudo (veja abaixo em qual saída cada programa toca e com que volume).';
+      } else {
+        how = 'Confira se o vídeo estava tocando e se o volume do computador não estava no mudo.';
+      }
+      rows.push(bad(`Não ouvi o som do computador. ${how}`));
+      if (sys && sys.peak > 0 && sys.peak < 0.01) rows.push(bad('Chegou um som muito baixo: aumente o volume do programa da chamada e do computador.'));
+    }
+    const linux = info.linux;
+    if (linux) {
+      const lines = [];
+      lines.push(`Sistema de som: ${esc(linux.server ?? 'desconhecido')}${linux.session ? ` · sessão ${esc(linux.session)}` : ''}`);
+      lines.push(`Saída padrão: ${esc(linux.defaultSink ?? '?')}`);
+      for (const p of linux.playing ?? []) {
+        const warn = p.mute ? ' — NO MUDO' : p.volume !== null && p.volume < 30 ? ` — volume baixo (${p.volume}%)` : '';
+        lines.push(`Tocando: ${esc(p.app ?? 'programa')} → ${esc(String(p.sink))}${p.volume !== null ? ` (${p.volume}%)` : ''}${warn}`);
+      }
+      if (!(linux.playing ?? []).length) lines.push('Nenhum programa tocando som no início do teste.');
+      for (const s of info.sinks ?? []) lines.push(`Saída ${esc(s.sink)}: ${s.activeSec} s com som (pico ${s.peak})`);
+      rows.push(`<details class="at-details"><summary>Detalhes do Linux</summary>${lines.map((l) => `<div>${l}</div>`).join('')}</details>`);
+    }
+    rows.push('<button class="btn small" id="audio-test-copy">Copiar relatório</button>');
+    return rows.join('');
+  }
+
+  async function copyAudioTestReport() {
+    const update = await api.update.get().catch(() => ({}));
+    const report = { app: update.current ?? '?', platform: api.platform, userAgent: navigator.userAgent, ...state.audioTestReport };
+    await navigator.clipboard.writeText(`Teste de áudio do XMeeting Notes\n${JSON.stringify(report, null, 2)}`);
+    toast('Relatório copiado. Cole numa mensagem para quem está ajudando.');
+  }
+
   async function settingsChange(e) {
     const t = e.target;
     if (t.name === 'transcriber') await changeSetting({ transcriber: t.value });
@@ -1080,6 +1190,10 @@
   $('#logout').addEventListener('click', doLogout);
   $('#settings').addEventListener('click', settingsClick);
   $('#settings').addEventListener('change', settingsChange);
+  $('#audio-test-btn').addEventListener('click', runAudioTest);
+  $('#settings').addEventListener('click', (e) => {
+    if (e.target.closest('#audio-test-copy')) copyAudioTestReport();
+  });
   $('#settings').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.matches('[data-key-input]')) return;
     e.preventDefault(); // não fecha o diálogo
@@ -1241,6 +1355,7 @@
     state.recording.overtimeReason = reason ?? null;
   });
   api.on('rec:system-level', (level) => {
+    state.audioTestNative?.(Number(level) || 0);
     if (state.recording) state.recording.nativeLevel = Number(level) || 0;
   });
   api.on('update:changed', (u) => {
@@ -1290,6 +1405,7 @@
     fillSettings();
     $('#settings').showModal();
   };
+  window.__audioTestReport = () => state.audioTestReport ?? null;
   window.__selftest = async (seconds) => {
     await ready;
     await startRecording();
