@@ -23,7 +23,7 @@ import { calendarConnected, clearCalendarCache, listEvents, startMeetingWatcher,
 import { canOpenAtLogin, createTray, hasTray, opensAtLogin, refreshTray, setOpenAtLogin, startedAtLogin } from './tray.js';
 import { checkForUpdate, initUpdater, installUpdate, updateState } from './updater.js';
 import { audioProblem, cleanAudioStats } from './audio-health.js';
-import { adoptBestSystemTrack, linuxAudioInfo, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
+import { adoptBestSystemTrack, installLinuxAudioTools, linuxAudioInfo, linuxCaptureProblem, MANIFEST as NATIVE_MANIFEST, SinkMonitorCapture } from './linux-capture.js';
 import { configProblem } from './config.js';
 import { notifyUser } from './popup.js';
 import { loudByLevel, ongoingEvent, OvertimeWatcher, QuietDetector, VOICE_SECONDS } from './overtime.js';
@@ -347,6 +347,8 @@ function registerIpc() {
   handle('rec:permissions', capturePermissions);
   handle('rec:keep-recording', (id) => keepRecording(id));
   handle('audio-test:start', () => startAudioTest());
+  handle('linux:audio-tools-problem', () => (process.platform === 'linux' ? linuxCaptureProblem() : null));
+  handle('linux:install-audio-tools', () => (process.platform === 'linux' ? installAudioTools() : { ok: true, message: '' }));
   handle('audio-test:stop', () => stopAudioTest());
   ipcMain.on('rec:levels', (_event, id, levels) => onRecordingLevels(id, levels));
   ipcMain.on('rec:pcm', (_event, id, track, samples) => onRecordingPcm(id, track, samples));
@@ -475,22 +477,8 @@ async function startRecording({ hasSystemAudio, eventId, systemError = null } = 
   startOvertimeWatch(meta.id, event, eventId).catch((err) => console.warn('Aviso de fim da reunião indisponível:', err.message));
 
   // Linux: captura própria de todas as saídas de som (fones Bluetooth/USB), além da do Chromium.
-  let nativeProblem = null;
-  if (process.platform === 'linux') {
-    nativeProblem = linuxCaptureProblem();
-    if (!nativeProblem) {
-      const native = new SinkMonitorCapture(store.dirOf(meta.id), {
-        onLevel: (level) => notify('rec:system-level', level),
-        onPcm: (sink, buf) => recording?.voice?.send(`sink:${sink}`, s16ToFloat(buf)),
-      });
-      try {
-        await native.start();
-        recording.native = native;
-      } catch (err) {
-        nativeProblem = err.message;
-      }
-    }
-  }
+  recording.startedAt = Date.now();
+  const nativeProblem = process.platform === 'linux' ? await startNativeCapture(recording) : null;
   const patch = { captureInfo: { systemError: systemError ? String(systemError).slice(0, 300) : null, nativeProblem } };
   if (recording.native && !hasSystemAudio) patch.hasSystemAudio = true;
   await store.update(meta.id, patch);
@@ -728,6 +716,38 @@ async function stopRecording(id, rawAudioStats = null) {
     return;
   }
   finalizeMeeting(id); // monta o áudio completo em segundo plano
+}
+
+/** Liga a captura própria do Linux na gravação. Devolve o motivo se não der (ex.: falta o parec). */
+async function startNativeCapture(rec) {
+  const problem = linuxCaptureProblem();
+  if (problem) return problem;
+  const native = new SinkMonitorCapture(store.dirOf(rec.id), {
+    startedAt: rec.startedAt, // ligada no meio da gravação: os arquivos entram no horário certo
+    onLevel: (level) => notify('rec:system-level', level),
+    onPcm: (sink, buf) => recording?.voice?.send(`sink:${sink}`, s16ToFloat(buf)),
+  });
+  try {
+    await native.start();
+    rec.native = native;
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/** "Instalar agora" (Linux): instala o pulseaudio-utils e, se estiver gravando, já liga a captura. */
+async function installAudioTools() {
+  const result = await installLinuxAudioTools();
+  if (result.ok && recording && !recording.native) {
+    const problem = await startNativeCapture(recording);
+    if (!problem) {
+      await store.update(recording.id, { hasSystemAudio: true });
+      result.nativeSystem = true;
+      result.message += ' A gravação em andamento já está captando o som da chamada.';
+    }
+  }
+  return result;
 }
 
 /** Linux: fica com a melhor captura do som das outras pessoas (a própria ou a do Chromium). */

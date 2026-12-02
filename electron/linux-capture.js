@@ -85,6 +85,38 @@ export async function linuxAudioInfo() {
   };
 }
 
+/**
+ * Instala o que falta (pacote pulseaudio-utils, ou libpulse no Arch) pedindo a senha na janela do
+ * próprio Linux (pkexec). Para o AppImage, que não tem instalação. Devolve { ok, message }.
+ */
+export async function installLinuxAudioTools() {
+  const has = (cmd) => spawnSync('sh', ['-c', `command -v ${cmd}`], { timeout: 3000 }).status === 0;
+  const manual = 'sudo apt install pulseaudio-utils (Ubuntu/Debian), sudo dnf install pulseaudio-utils (Fedora) ou sudo pacman -S libpulse (Arch)';
+  if (!has('pkexec')) return { ok: false, message: `Não consigo pedir a senha daqui. No Terminal: ${manual}` };
+  const plan = has('apt-get')
+    ? ['apt-get', ['install', '-y', 'pulseaudio-utils']]
+    : has('dnf')
+      ? ['dnf', ['install', '-y', 'pulseaudio-utils']]
+      : has('zypper')
+        ? ['zypper', ['--non-interactive', 'install', 'pulseaudio-utils']]
+        : has('pacman')
+          ? ['pacman', ['-S', '--noconfirm', '--needed', 'libpulse']]
+          : null;
+  if (!plan) return { ok: false, message: `Não reconheci o instalador de pacotes deste Linux. No Terminal: ${manual}` };
+  const [cmd, args] = plan;
+  const result = await new Promise((resolve) => {
+    const proc = spawn('pkexec', [cmd, ...args]);
+    let err = '';
+    proc.stderr.on('data', (d) => (err = (err + d).slice(-2000)));
+    proc.on('error', (e) => resolve({ code: -1, err: e.message }));
+    proc.on('close', (code) => resolve({ code, err }));
+  });
+  const problem = linuxCaptureProblem();
+  if (!problem) return { ok: true, message: 'Pronto: o XMeeting já consegue gravar o som das chamadas.' };
+  if (result.code === 126 || result.code === 127) return { ok: false, message: 'A instalação foi cancelada (senha não confirmada).' };
+  return { ok: false, message: `A instalação não deu certo (${result.err.trim().split('\n').pop() || `código ${result.code}`}). No Terminal: ${manual}` };
+}
+
 /** "pactl list short sinks" → nomes das saídas de som. */
 export function parseSinks(text) {
   return String(text)
@@ -121,8 +153,9 @@ function rms(buf) {
  * onLevel(nível 0..1) é chamado várias vezes por segundo com o maior volume entre as saídas.
  */
 export class SinkMonitorCapture {
-  constructor(dir, { onLevel = () => {}, onPcm = null } = {}) {
+  constructor(dir, { onLevel = () => {}, onPcm = null, startedAt = null } = {}) {
     this.dir = dir;
+    this.fixedStart = startedAt; // começo da gravação (quando a captura liga depois, no meio dela)
     this.onLevel = onLevel;
     this.onPcm = onPcm; // (saída, Buffer s16le 16 kHz): para o detector de voz
     this.active = new Map(); // nome da saída → { parec, ffmpeg, level }
@@ -141,7 +174,7 @@ export class SinkMonitorCapture {
   }
 
   async start() {
-    this.startedAt = Date.now();
+    this.startedAt = this.fixedStart ?? Date.now();
     await this.sync();
     this.timer = setInterval(() => this.sync().catch(() => {}), POLL_MS);
     this.levelTimer = setInterval(() => {

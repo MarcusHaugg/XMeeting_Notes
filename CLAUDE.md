@@ -17,6 +17,10 @@ este arquivo é o guia de trabalho no código.
 
 ## Duas versões, um código só
 
+**Desde 02/12/2026 a versão aberta está pausada** (pedido do Marcus: foco só na BI). Não fazer
+merge em `aberto` nem publicar lá até ele pedir. A Release 0.4.3 da aberta nunca saiu (o Mac ficou
+sem máquina no GitHub).
+
 | | Versão da BI | Versão aberta |
 |---|---|---|
 | Branch local | `main` | `aberto` (= `main` + 2 diferenças) |
@@ -56,6 +60,9 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
   (vira `loopbackWithoutChrome`: todos os programas menos o nosso, em qualquer saída/fone) e, no Mac,
   `MacCatapCaptureAllDevices`. Linux: `electron/linux-capture.js` grava com o `parec` o monitor de
   TODAS as saídas e, no fim, fica com a captura que mais ouviu fala (a dele ou a do Chromium).
+  Precisa do pacote pulseaudio-utils: o .deb declara como dependência; no AppImage o app oferece
+  "Instalar agora" (pkexec). Teste de áudio em Configurações (relatório para copiar); teste real no
+  GitHub: workflow "Teste de áudio no Linux" (PipeWire e PulseAudio, roda em toda tag).
 - `electron/audio-health.js`: mede o sinal das trilhas e avisa quando o "Outros" ficou mudo.
 - `electron/overtime.js`: "continuar gravando?" no fim do horário da agenda (ou do compromisso em
   andamento, se gravou por "Nova reunião") e após 15 min de silêncio depois de ter havido conversa;

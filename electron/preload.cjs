@@ -81,6 +81,10 @@ contextBridge.exposeInMainWorld('api', {
     start: (id) => invoke('summary:start', id),
     copy: (id) => invoke('summary:copy', id),
   },
+  linux: {
+    audioToolsProblem: () => invoke('linux:audio-tools-problem'),
+    installAudioTools: () => invoke('linux:install-audio-tools'),
+  },
   audioTest: {
     start: () => invoke('audio-test:start'),
     stop: () => invoke('audio-test:stop'),

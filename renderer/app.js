@@ -596,9 +596,10 @@
       else if (api.platform === 'linux' && !meta.nativeSystem) {
         // A trilha do Chromium no Linux quase sempre sai muda: sem a captura própria, não dá para confiar nela.
         toast(
-          `O som das outras pessoas pode não ser gravado: ${meta.captureInfo?.nativeProblem ?? 'a captura do Linux não abriu.'} No Terminal: sudo apt install pulseaudio-utils, e reabra o app.`,
+          `O som das outras pessoas não está sendo gravado: ${meta.captureInfo?.nativeProblem ?? 'a captura do Linux não abriu.'} Clique em Instalar agora: a gravação continua e passa a captar a chamada.`,
           'warn',
-          0
+          0,
+          linuxInstallAction
         );
       }
       if (!capture.hasMic) toast('Gravando só o áudio do sistema: o microfone não está disponível.', 'warn', 0);
@@ -658,6 +659,39 @@
     return n ? `p${(Number(n) - 1) % 5}` : '';
   }
 
+  // ------------------------------------------------------------ Linux: componente de som
+  // A captura do som da chamada no Linux usa o "parec" (pacote pulseaudio-utils). O .deb já instala
+  // junto; no AppImage o app oferece instalar, com a janela de senha do próprio Linux.
+  let installingAudioTools = false;
+  async function installLinuxAudioTools() {
+    if (installingAudioTools) return;
+    installingAudioTools = true;
+    toast('Instalando o componente de som do Linux... confirme com a sua senha na janela que abrir.', 'info', 8000);
+    try {
+      const r = await api.linux.installAudioTools();
+      toast(r.message, r.ok ? 'info' : 'error', r.ok ? 10_000 : 0);
+      if (r.nativeSystem && state.recording) {
+        state.recording.nativeSystem = true;
+        renderRecBar();
+      }
+      if (r.ok && !$('#audio-test-result').hidden) $('#audio-test-result').hidden = true; // refazer o teste
+    } catch (err) {
+      toast(`A instalação não deu certo: ${err.message}`, 'error', 0);
+    } finally {
+      installingAudioTools = false;
+    }
+  }
+  const linuxInstallAction = { label: 'Instalar agora', onClick: installLinuxAudioTools };
+
+  /** Ao abrir o app no Linux: avisa (uma vez por abertura) se falta o componente de som. */
+  async function checkLinuxAudioTools() {
+    if (api.platform !== 'linux') return;
+    const problem = await api.linux.audioToolsProblem().catch(() => null);
+    if (problem) {
+      toast(`Para gravar a voz das outras pessoas nas chamadas, o XMeeting precisa de um componente de som do Linux (pulseaudio-utils). ${problem}`, 'warn', 0, linuxInstallAction);
+    }
+  }
+
   /** Não deu para abrir o som da chamada: explica o que fazer em cada sistema. */
   async function warnNoSystemAudio(meta) {
     if (api.platform === 'darwin') {
@@ -671,7 +705,8 @@
       toast(
         `Gravando só o microfone: não consegui capturar o som da chamada. ${meta?.captureInfo?.nativeProblem ?? ''}`.trim(),
         'warn',
-        0
+        0,
+        meta?.captureInfo?.nativeProblem ? linuxInstallAction : null
       );
     } else {
       toast('Gravando só o microfone: não consegui capturar o áudio do sistema.', 'warn', 0);
@@ -1012,7 +1047,7 @@
         how = 'No Mac, ligue o XMeeting Notes em Ajustes do Sistema → Privacidade e Segurança → "Gravação do Áudio do Sistema e da Tela" (a seção de cima) e reabra o app.';
       } else if (api.platform === 'linux') {
         how = info.nativeProblem
-          ? `${esc(info.nativeProblem)} No Terminal: <code>sudo apt install pulseaudio-utils</code> e reabra o app.`
+          ? `${esc(info.nativeProblem)} <button class="btn small primary" id="audio-test-install">Instalar agora</button> e teste de novo.`
           : 'Confira se o vídeo estava mesmo tocando e não estava no mudo (veja abaixo em qual saída cada programa toca e com que volume).';
       } else {
         how = 'Confira se o vídeo estava tocando e se o volume do computador não estava no mudo.';
@@ -1193,6 +1228,7 @@
   $('#audio-test-btn').addEventListener('click', runAudioTest);
   $('#settings').addEventListener('click', (e) => {
     if (e.target.closest('#audio-test-copy')) copyAudioTestReport();
+    if (e.target.closest('#audio-test-install')) installLinuxAudioTools();
   });
   $('#settings').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !e.target.matches('[data-key-input]')) return;
@@ -1393,6 +1429,7 @@
     else showLogin();
   }
   const ready = init().catch((err) => toast(`Erro ao iniciar: ${err.message}`, 'error', 0));
+  ready.then(checkLinuxAudioTools);
 
   // Usados pela automação de desenvolvimento (electron/dev.js)
   window.__open = async (id, tab) => {
