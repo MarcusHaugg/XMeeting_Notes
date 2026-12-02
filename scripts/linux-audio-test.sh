@@ -79,6 +79,7 @@ const pick = m.systemCapture ?? {};
 const linux = m.captureInfo?.linux ?? {};
 const resumo = `status=${m.status} trilha=${pick.source ?? "chromium (sem captura própria)"} via=${pick.via ?? "-"} fala: por saída ${pick.sinkSec ?? "-"} s, por programa ${pick.streamSec ?? "-"} s, Chromium ${pick.chromiumSec ?? "-"} s (tocadas ${fala.toFixed(0)} s) pico=${pick.peakDb ?? "-"} dB ganho=${pick.boostDb ?? 0} dB problema=${m.captureInfo?.nativeProblem ?? "nenhum"} audioProblem=${m.audioProblem ?? "nenhum"} saídas=${(linux.sinks ?? []).map((s) => s.name).join(",")}`;
 console.log(`::notice title=Resultado::${resumo}`);
+console.log(`::notice title=Gravações::${(pick.captures ?? []).map((c) => `${c.kind} ${c.who} a partir de ${c.fromSec}s por ${c.sec}s`).join(" | ") || "nenhuma"}`);
 if (m.captureInfo?.nativeProblem) process.exit(5);
 if (m.status !== "ready") process.exit(2);
 if (pick.source !== "native") process.exit(3);

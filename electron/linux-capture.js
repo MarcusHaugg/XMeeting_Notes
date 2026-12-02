@@ -244,8 +244,10 @@ export class SinkMonitorCapture {
       if (gone || a.exited) this.close(key);
     }
     for (const [key, w] of wanted) {
-      // Uma fonte cujo parec cai logo ao abrir não é reaberta para sempre (cada tentativa vira um arquivo).
-      if (!this.active.has(key) && (this.failures.get(key) ?? 0) < 3) this.open(key, w);
+      // Uma fonte cujo parec cai logo ao abrir não é reaberta para sempre (cada tentativa vira um
+      // arquivo). Programas ganham mais tentativas: logo depois de aparecer, às vezes ainda não aceitam.
+      const limit = w.kind === 'stream' ? 12 : 3;
+      if (!this.active.has(key) && (this.failures.get(key) ?? 0) < limit) this.open(key, w);
     }
   }
 
@@ -260,10 +262,11 @@ export class SinkMonitorCapture {
       let pending = null;
       this.subscriber.stdout.on('data', (d) => {
         if (!/'(new|remove)' on (sink-input|sink) /.test(String(d)) || pending) return;
+        // Um instante para o programa ficar pronto: aberta cedo demais, a gravação falha na hora.
         pending = setTimeout(() => {
           pending = null;
           this.sync().catch(() => {});
-        }, 80);
+        }, 400);
       });
       this.subscriber.on('error', () => (this.subscriber = null));
     } catch {
@@ -278,11 +281,12 @@ export class SinkMonitorCapture {
     // a gravação seria levada para a entrada padrão, o MICROFONE. Assim ela só termina.
     const parec = spawn(sh.parec, [...source, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true']);
     const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', 'pipe:0', '-c:a', 'libopus', '-b:a', '32k', '-y', path.join(this.dir, file)]);
-    const a = { parec, ffmpeg, level: 0, exited: false };
+    const a = { parec, ffmpeg, level: 0, exited: false, entry: null };
     const stat = this.sinkStats.get(sink) ?? { sink, peak: 0, activeSec: 0, seconds: 0 };
     this.sinkStats.set(sink, stat);
     const openedAt = Date.now();
     parec.stdout.on('data', (d) => {
+      a.entry.seconds = Number((a.entry.seconds + d.length / 2 / RATE).toFixed(2));
       const level = rms(d);
       a.level = Math.max(a.level, level);
       const sec = d.length / 2 / RATE;
@@ -302,7 +306,8 @@ export class SinkMonitorCapture {
     ffmpeg.on('error', () => {});
     a.done = new Promise((resolve) => ffmpeg.on('close', resolve));
     this.active.set(key, a);
-    this.entries.push({ kind, sink, app, file, offsetMs });
+    a.entry = { kind, sink, app, file, offsetMs, seconds: 0 };
+    this.entries.push(a.entry);
     this.writeManifest();
   }
 
@@ -332,6 +337,7 @@ export class SinkMonitorCapture {
     let timer;
     await Promise.race([Promise.all(pending), new Promise((r) => (timer = setTimeout(r, 8000)))]);
     clearTimeout(timer);
+    this.writeManifest(); // com quantos segundos cada gravação pegou (diagnóstico)
   }
 }
 
@@ -424,6 +430,15 @@ async function boostIfQuiet(file, peakDb) {
  * { source: 'native'|'chromium', via: 'stream'|'sink'|null, nativeSec, chromiumSec, sinkSec, streamSec, peakDb, boostDb }.
  */
 export async function adoptBestSystemTrack(dir) {
+  // Para diagnosticar: o que foi gravado, de quem, a partir de que segundo e por quanto tempo.
+  let captures = [];
+  try {
+    captures = JSON.parse(fs.readFileSync(path.join(dir, MANIFEST), 'utf8'))
+      .entries.filter((e) => (e.seconds ?? 0) > 0.5)
+      .map((e) => ({ kind: e.kind ?? 'sink', who: e.app ?? e.sink, fromSec: Math.round(e.offsetMs / 100) / 10, sec: Math.round(e.seconds * 10) / 10 }));
+  } catch {
+    /* sem manifesto */
+  }
   const bySink = await mixSinkCaptures(dir, 'sink');
   const byStream = await mixSinkCaptures(dir, 'stream');
   if (!bySink && !byStream) {
@@ -457,5 +472,6 @@ export async function adoptBestSystemTrack(dir) {
     streamSec: r1(stream.sec),
     peakDb: r1(source === 'native' ? native.peakDb : chrome.peakDb),
     boostDb,
+    captures: captures.slice(0, 20),
   };
 }
