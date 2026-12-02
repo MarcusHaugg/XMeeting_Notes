@@ -42,9 +42,15 @@ DATA="$(mktemp -d)"
 mkdir -p "$DATA/XMeetingNotes"
 echo '{"loginItemConfigured":true,"notifyMeetings":false}' > "$DATA/XMeetingNotes/settings.json"
 
-# A chamada: fala no fone (saída que NÃO é a padrão); aos ~14 s o fone troca de perfil.
+# A chamada: fala no fone (saída que NÃO é a padrão); depois o fone troca de perfil e fala de novo.
+# Só começa quando a gravação já começou (o AppImage leva vários segundos para abrir: antes, a 1ª
+# fala tocava inteira antes de o app gravar, e o teste culpava a captura).
 (
-  sleep 5
+  for i in $(seq 1 120); do
+    ls "$DATA"/XMeetingNotes/meetings/*/meta.json >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  sleep 2
   paplay --device=fone_bluetooth "$FALA"
   ID=$(pactl list short modules | awk '/sink_name=fone_bluetooth/ {print $1}')
   pactl unload-module "$ID"
@@ -65,7 +71,7 @@ else
   RUN=(npx electron .)
 fi
 LOCALAPPDATA="$DATA" XMEETING_GOOGLE_CLIENT_ID=teste timeout 180 xvfb-run -a "${RUN[@]}" --no-sandbox \
-  --selftest=32 --no-transcribe --keep --screenshot="$DATA/telas" --fake-user=teste@gmail.com --fake-no-calendar \
+  --selftest=40 --no-transcribe --keep --screenshot="$DATA/telas" --fake-user=teste@gmail.com --fake-no-calendar \
   > "$DATA/log.txt" 2>&1
 wait "$CALL" 2>/dev/null
 grep -E "selftest|\[dev\]" "$DATA/log.txt" | cut -c1-300
