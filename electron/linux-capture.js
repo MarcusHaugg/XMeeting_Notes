@@ -213,6 +213,7 @@ export class SinkMonitorCapture {
     this.startedAt = this.fixedStart ?? Date.now();
     await this.sync();
     this.timer = setInterval(() => this.sync().catch(() => {}), POLL_MS);
+    this.listen();
     this.levelTimer = setInterval(() => {
       let max = 0;
       for (const a of this.active.values()) {
@@ -224,7 +225,13 @@ export class SinkMonitorCapture {
     return this.active.size;
   }
 
-  async sync() {
+  sync() {
+    // Uma conferência por vez (o aviso do sistema e o relógio podem chegar juntos).
+    this.syncing = (this.syncing ?? Promise.resolve()).then(() => this.syncNow()).catch(() => {});
+    return this.syncing;
+  }
+
+  async syncNow() {
     if (this.stopped) return;
     const [sinks, streams] = await Promise.all([listSinks(), listStreams()]);
     if (this.stopped) return;
@@ -239,6 +246,28 @@ export class SinkMonitorCapture {
     for (const [key, w] of wanted) {
       // Uma fonte cujo parec cai logo ao abrir não é reaberta para sempre (cada tentativa vira um arquivo).
       if (!this.active.has(key) && (this.failures.get(key) ?? 0) < 3) this.open(key, w);
+    }
+  }
+
+  /**
+   * O sistema de som avisa na hora quando um programa começa a tocar ou uma saída aparece
+   * ("pactl subscribe"): assim o começo de uma fala não se perde esperando a próxima conferência
+   * (a cada 1,5 s, que continua valendo se o aviso não vier).
+   */
+  listen() {
+    try {
+      this.subscriber = spawn(sh.pactl, ['subscribe']);
+      let pending = null;
+      this.subscriber.stdout.on('data', (d) => {
+        if (!/'(new|remove)' on (sink-input|sink) /.test(String(d)) || pending) return;
+        pending = setTimeout(() => {
+          pending = null;
+          this.sync().catch(() => {});
+        }, 80);
+      });
+      this.subscriber.on('error', () => (this.subscriber = null));
+    } catch {
+      this.subscriber = null;
     }
   }
 
@@ -295,6 +324,7 @@ export class SinkMonitorCapture {
   /** Para tudo e espera os arquivos fecharem. */
   async stop() {
     this.stopped = true;
+    this.subscriber?.kill();
     clearInterval(this.timer);
     clearInterval(this.levelTimer);
     const pending = [...this.active.values()].map((a) => a.done);

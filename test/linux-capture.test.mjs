@@ -28,7 +28,7 @@ before(async () => {
   fs.mkdirSync(bin);
   write(
     path.join(bin, 'pactl'),
-    `#!/bin/sh\nif [ "$1" = info ]; then echo "Server Name: PulseAudio (on PipeWire 1.0.5)"; exit 0; fi\nif [ "$2" = sink-inputs ]; then cat "${streamsFile}"; exit 0; fi\ncat "${sinksFile}"\n`
+    `#!/bin/sh\nif [ "$1" = subscribe ]; then exec sleep 3600; fi\nif [ "$1" = info ]; then echo "Server Name: PulseAudio (on PipeWire 1.0.5)"; exit 0; fi\nif [ "$2" = sink-inputs ]; then cat "${streamsFile}"; exit 0; fi\ncat "${sinksFile}"\n`
   );
   // parec -d <saída>.monitor | --monitor-stream=<n> ... : gera PCM s16le 16 kHz mono em tempo real.
   // Saída com "fone" = a chamada, mas com o volume do fone em 1% do normal (-40 dB), como no PulseAudio
