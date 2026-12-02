@@ -86,6 +86,7 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
+            dist/*.zip
             dist/*.AppImage
             dist/*.deb
             dist/*.blockmap
@@ -129,11 +130,13 @@ jobs:
             - **macOS 14.2+ (Apple Silicon)**: `.dmg`
             - **Linux**: `.AppImage` ou `.deb`
 
-            Quem já tem o app no Windows ou no Linux (AppImage) recebe esta versão sozinho. No macOS,
-            o app avisa e você instala por cima. Suas reuniões e configurações continuam no computador.
+            Quem já tem o app no Windows, no macOS (a partir da 0.4.5) ou no Linux (AppImage) recebe esta
+            versão sozinho. O `.zip` do macOS é o pacote da atualização automática (para instalar, use o
+            `.dmg`). Suas reuniões e configurações continuam no computador.
           files: |
             dist/*.exe
             dist/*.dmg
+            dist/*.zip
             dist/*.AppImage
             dist/*.deb
             dist/*.blockmap

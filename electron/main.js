@@ -149,7 +149,7 @@ async function start() {
     fs.promises.rm(path.join(userData, 'models', old), { recursive: true, force: true }).catch(() => {});
   }
 
-  if (['selftest', 'demo', 'screenshot'].some((s) => app.commandLine.hasSwitch(s))) {
+  if (['selftest', 'demo', 'screenshot', 'update-test'].some((s) => app.commandLine.hasSwitch(s))) {
     const dev = await import('./dev.js');
     dev.run({ app, win, transcriber, setQuitting: () => (quitting = true) }).catch((err) => {
       console.error('[dev] falhou:', err);

@@ -213,12 +213,14 @@ execução → **Artifacts**, ou `npm run dist` no próprio sistema.
 
 O app instalado procura uma versão nova ao abrir e a cada 4 horas.
 
-- **Windows e Linux (AppImage)**: baixa sozinho em segundo plano e instala quando você fecha o app
-  ("Sair do XMeeting"), ou na hora, em **Reiniciar e atualizar** (aviso na barra lateral, menu do
-  ícone ou Configurações). Durante uma gravação, ele espera.
-- **macOS e Linux (.deb)**: avisa que há versão nova e abre a página para baixar; você instala por
-  cima. O macOS só deixa um app se atualizar sozinho com a assinatura da Apple (conta de
-  desenvolvedor, US$ 99 por ano).
+- **Windows, macOS e Linux (AppImage)**: baixa sozinho em segundo plano e instala quando você fecha
+  o app ("Sair do XMeeting"), ou na hora, em **Reiniciar e atualizar** (aviso na barra lateral, menu
+  do ícone ou Configurações). Durante uma gravação, ele espera.
+  - No macOS isso vale a partir da 0.4.5: quem tem uma versão anterior baixa o `.dmg` uma última vez.
+    O app é assinado com um certificado próprio do XMeeting (não da Apple), o mesmo em todas as
+    versões, e o atualizador do macOS só aceita uma versão nova com a mesma assinatura. Por isso a
+    permissão de gravar o som também continua valendo depois de cada atualização.
+- **Linux (.deb)**: avisa que há versão nova e abre a página para baixar; você instala por cima.
 
 Reuniões, anotações, chaves e configurações continuam no computador em qualquer atualização. Quem
 tem uma versão anterior à 0.4.0 precisa instalar a 0.4.0 uma vez na mão: as versões antigas não

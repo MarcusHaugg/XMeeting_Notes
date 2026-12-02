@@ -18,6 +18,8 @@
 //                    sozinha (tempos encurtados: 20 s para responder, 30 s até perguntar de novo)
 //   --overtime-test=quiet  o mesmo para o silêncio: toca uma frase (conta como conversa), deixa só o
 //                    ruído do ambiente e confere que pergunta "a reunião acabou?" e para sozinha
+//   --update-test    (app empacotado, com XMEETING_UPDATE_FEED=<servidor>) procura atualização, espera
+//                    baixar e fecha o app: o atualizador instala a versão nova ao fechar
 //   --keep           não apaga a reunião de teste no final
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,6 +76,21 @@ export async function run({ app, win, transcriber, setQuitting }) {
     }
     setQuitting();
     app.exit(0);
+    return;
+  }
+
+  if (has('update-test')) {
+    const { checkForUpdate, installForTest, updateState } = await import('./updater.js');
+    const t0 = Date.now();
+    // O atualizador carrega em segundo plano ao abrir: espera ele ficar pronto (até 15 s).
+    while (!updateState().selfInstall && Date.now() - t0 < 15_000) await sleep(500);
+    console.log('[dev] versão atual:', app.getVersion(), '· instala sozinho:', updateState().selfInstall, '· servidor:', process.env.XMEETING_UPDATE_FEED);
+    console.log('[dev] resultado:', JSON.stringify(await checkForUpdate()));
+    while (!['ready', 'error', 'none', 'available'].includes(updateState().status) && Date.now() - t0 < 180_000) await sleep(1000);
+    console.log(`[dev] ${((Date.now() - t0) / 1000).toFixed(0)}s estado:`, JSON.stringify(updateState()));
+    setQuitting();
+    // Como o botão "Reiniciar e atualizar", mas sem abrir de novo (abriria com os dados de verdade).
+    if (!installForTest()) app.quit();
     return;
   }
 

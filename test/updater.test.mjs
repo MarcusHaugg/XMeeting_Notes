@@ -14,7 +14,8 @@ test('quem instala sozinho', () => {
   assert.equal(canSelfInstall('win32', {}), true);
   assert.equal(canSelfInstall('linux', { APPIMAGE: '/x.AppImage' }), true);
   assert.equal(canSelfInstall('linux', {}), false);
-  assert.equal(canSelfInstall('darwin', {}), false);
+  assert.equal(canSelfInstall('darwin', {}, () => false), false, 'Mac com assinatura ad-hoc: só avisa');
+  assert.equal(canSelfInstall('darwin', {}, () => true), true, 'Mac assinado com o certificado próprio: instala');
 });
 
 test('RELEASES_REPO é o mesmo de build.publish (o workflow também confere)', () => {

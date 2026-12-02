@@ -77,7 +77,9 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
   e avisa de 1 min antes a 5 min depois do início, para reuniões com link ou 2+ participantes.
 - `electron/popup.js`: avisos. **No macOS usa janela própria**: o macOS descarta em silêncio as
   notificações de apps sem assinatura da Apple. Nos outros sistemas, notificação nativa.
-- `electron/updater.js`: atualização automática (Windows/AppImage instalam; macOS e .deb só avisam).
+- `electron/updater.js`: atualização automática (Windows, AppImage e macOS assinado com o certificado
+  próprio instalam; macOS ad-hoc e .deb só avisam). Teste local no Mac: `--update-test` com
+  `XMEETING_UPDATE_FEED` apontando para um servidor com o `.zip` e o `latest-mac.yml` (validado em 02/12).
 - `electron/ai.js` + `electron/providers/`: chaves por conta (cifradas, `gemini-keys.bin`), quem
   transcreve e quem resume. "Automático" = Gemini → Claude → OpenAI → Ollama. Claude não aceita áudio.
 - `electron/local-stt/`: transcrição no computador (sherpa-onnx; Rápida = Parakeet v3, Máxima

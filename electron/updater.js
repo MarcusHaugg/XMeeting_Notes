@@ -1,10 +1,14 @@
 // Atualização automática a partir das versões publicadas em Releases do repositório do app no
 // GitHub (RELEASES_REPO, que precisa ser público para o app instalado conseguir ler).
 //
-// - Windows e Linux (AppImage): baixa a versão nova em segundo plano e instala quando o app fecha,
-//   ou na hora, pelo botão "Reiniciar e atualizar".
-// - macOS e Linux (.deb): só avisa e abre a página para baixar. O macOS só deixa um app se trocar
-//   sozinho se ele tiver a assinatura da Apple, e o .deb pediria a senha do sistema.
+// - Windows, Linux (AppImage) e macOS: baixa a versão nova em segundo plano e instala quando o app
+//   fecha, ou na hora, pelo botão "Reiniciar e atualizar".
+//   No macOS, o atualizador só aceita uma versão nova com a MESMA assinatura da instalada; por isso
+//   só vale para o app assinado com o certificado próprio (scripts/mac-sign.cjs), que é igual em
+//   todas as versões. Com a assinatura ad-hoc (muda a cada versão), ou se der erro, só avisa.
+// - Linux (.deb): só avisa e abre a página para baixar (instalar pediria a senha do sistema).
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { app, shell } from 'electron';
 import { notifyUser } from './popup.js';
 
@@ -25,9 +29,18 @@ let releasesPage = null;
 let checking = null;
 const announced = new Set();
 
-/** Windows (instalador NSIS) e Linux AppImage instalam sozinhos; o resto só avisa. */
-export const canSelfInstall = (platform = process.platform, env = process.env) =>
-  platform === 'win32' || (platform === 'linux' && Boolean(env.APPIMAGE));
+/** macOS: o app está assinado com uma identidade fixa (não ad-hoc)? Só assim o atualizador aceita. */
+export function macSignedForUpdates(appPath = path.resolve(process.execPath, '../../..')) {
+  // A identidade do app: com o certificado próprio, 'identifier "app.xmeetingnotes" and certificate
+  // root = H"..."' (igual em todas as versões); na ad-hoc, só um 'cdhash H"..."' (muda a cada versão).
+  const r = spawnSync('codesign', ['-d', '-r-', appPath], { encoding: 'utf8', timeout: 5000 });
+  const requirement = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  return r.status === 0 && /designated =>.*certificate/.test(requirement);
+}
+
+/** Windows (NSIS), Linux AppImage e macOS assinado instalam sozinhos; o resto só avisa. */
+export const canSelfInstall = (platform = process.platform, env = process.env, macSigned = macSignedForUpdates) =>
+  platform === 'win32' || (platform === 'linux' && Boolean(env.APPIMAGE)) || (platform === 'darwin' && macSigned());
 
 /** "1.2.10" > "1.2.9"? Ignora o "v" do começo e o que vier depois de "-" (pré-versões). */
 export function isNewer(candidate, current) {
@@ -104,8 +117,18 @@ export async function initUpdater(handlers = {}) {
         );
       });
       autoUpdater.on('error', (err) => {
+        if (process.platform === 'darwin' && state.status !== 'ready') {
+          // O macOS recusou a troca (ex.: assinatura diferente): volta a só avisar, com o link.
+          console.warn('Atualização automática do Mac indisponível:', err?.message ?? err);
+          autoUpdater = null;
+          set({ status: 'idle', error: null });
+          checkForUpdate().catch(() => {});
+          return;
+        }
         if (state.status !== 'ready') set({ status: 'error', error: err?.message ?? String(err) });
       });
+      // Só para testes da atualização: um servidor local no lugar das Releases do GitHub.
+      if (process.env.XMEETING_UPDATE_FEED) autoUpdater.setFeedURL({ provider: 'generic', url: process.env.XMEETING_UPDATE_FEED });
     } catch (err) {
       console.warn('Atualização automática indisponível:', err.message);
       autoUpdater = null;
@@ -148,6 +171,13 @@ export function checkForUpdate() {
     return updateState();
   })();
   return checking;
+}
+
+/** Só para o teste da atualização (--update-test): instala sem abrir o app de novo depois. */
+export function installForTest() {
+  if (state.status !== 'ready' || !autoUpdater) return false;
+  setImmediate(() => autoUpdater.quitAndInstall(true, false));
+  return true;
 }
 
 /**
