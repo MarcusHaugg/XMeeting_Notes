@@ -29,11 +29,18 @@ chaves de API são cobradas à parte, por uso, na conta de quem criou a chave.
    começa, o app avisa; clicar no aviso começa a gravar. O XMeeting só lê a agenda.
 3. Entre na chamada (Teams, Meet, Zoom...) e clique em **Nova reunião**. O app grava duas trilhas:
    - **Você**: o seu microfone;
-   - **Outros**: tudo que sai no som do computador (a voz dos participantes).
+   - **Outros**: o som da chamada (a voz dos participantes), em qualquer saída de som: alto-falantes,
+     fone com fio, fone Bluetooth ou USB.
+
+   A barra de gravação mostra o volume das duas. Se o "Outros" não mexer, o app avisa e diz o que fazer.
 4. Escreva suas anotações enquanto isso (salvam sozinhas). Pode minimizar a janela.
 5. Clique em **Parar**. O áudio completo fica disponível na hora (player + **Exportar áudio** em .m4a ou .mp3).
+   Se você esquecer, o app pergunta **"Continuar gravando?"** no horário de fim da reunião na agenda e
+   depois de 15 min sem ninguém falando (ele diferencia voz de ruído de fundo). Sem resposta em 5 min,
+   a gravação para e é salva.
 6. Na aba **Transcrição**, clique em **Transcrever** ou **Transcrever e resumir**. Cada fala aparece com o
-   horário (clique para ouvir aquele trecho). Dá para **Copiar** ou **Exportar .txt**.
+   horário (clique para ouvir aquele trecho) e com quem falou: **Você** e **Participante 1, 2, 3...**,
+   cada um com uma cor. Dá para **Copiar** ou **Exportar .txt**.
 7. Na aba **Resumo**, clique em **Resumir** (ou **Resumir de novo**, sem transcrever outra vez).
 
 Ao fechar a janela, o app continua no ícone da barra de tarefas (ou da barra de menus, no macOS), de
@@ -42,14 +49,21 @@ desligar no menu do ícone ou em Configurações).
 
 ### Configurações
 
+- **Áudio das reuniões → Testar áudio**: com o fone que você usa nas chamadas e um vídeo tocando, mede
+  10 s do microfone e do som do computador e diz se os dois estão chegando (e o que fazer se não). No
+  Linux mostra também cada saída de som e quem está tocando nela. **Copiar relatório** gera um texto
+  para mandar a quem está ajudando. Nada é gravado.
 - **Transcrição**: escolha quem transcreve.
   - **Rápida** (padrão): Parakeet v3, no computador. Uma reunião de 43 min levou cerca de 2 min num
     Mac M2. Pode errar mais nomes próprios e palavras estrangeiras.
   - **Máxima qualidade**: Whisper turbo, no computador. Mais lenta (2 a 3 vezes a duração da
     reunião num Mac M2), mas erra menos. É a indicada quando a qualidade importa.
-  - **Gemini** ou **OpenAI**: na nuvem, com a sua chave. O Gemini também separa os participantes da
-    chamada (Participante 1, 2...).
+  - **Gemini** ou **OpenAI**: na nuvem, com a sua chave.
   - Os modelos do computador (cerca de 500 MB cada) são baixados só na primeira vez que forem usados.
+  - **Separar os participantes pela voz** (ligado por padrão): com qualquer opção acima, as falas dos
+    outros viram Participante 1, 2, 3..., e a mesma pessoa mantém o número na reunião inteira. É feito
+    no computador (modelo de 35 MB, baixado na primeira vez). Numa reunião presencial (só microfone),
+    separa as vozes do microfone se houver mais de uma.
 - **Resumo**: **Automático** usa a primeira opção disponível, nesta ordem: Gemini (empresa ou chave
   própria), Claude, OpenAI e Ollama. Também dá para escolher uma delas.
 - **Chaves de IA**: cole a chave do **Gemini** ([AI Studio](https://aistudio.google.com/apikey)),
@@ -75,13 +89,20 @@ Som do sistema ─┘                                                │
           cada trilha ────┼─ Gemini: corta o silêncio ─► partes de até 25 min em MP3 ─► Gemini (chave própria ou servidor da empresa)
                           └─ OpenAI: corta o silêncio ─► trechos de até 28 s em MP3 ─► gpt-transcribe
                                                                  ▼
-                       falas de "Você" e dos outros na ordem certa, com o horário real da reunião
+                       falas de "Você" e dos Participantes 1, 2, 3... (vozes separadas no computador),
+                       na ordem certa, com o horário real da reunião
                                                                  ▼  (ao clicar em Resumir)
                    transcrição + anotações + participantes ─► Gemini, Claude, OpenAI ou Ollama ─► resumo
 ```
 
-- **Electron**: app de desktop. Som do sistema: loopback no Windows, CoreAudio no macOS 14.2+,
-  monitor do PulseAudio/PipeWire no Linux.
+- **Electron**: app de desktop. Som dos outros: no Windows, captura de todos os programas menos o
+  próprio app (vale para qualquer fone ou saída); no macOS 14.2+, CoreAudio Tap de todas as saídas; no
+  Linux, o app grava com o `parec` o que toca em todas as saídas do PulseAudio/PipeWire e acompanha
+  quando uma aparece ou some (o fone Bluetooth troca de saída quando o microfone dele liga).
+- **Quem falou**: separação de vozes com o sherpa-onnx (pyannote + CAM++), no computador, antes de
+  transcrever; os grupos de voz parecidos são juntados para a mesma pessoa não virar duas.
+- **Voz ou ruído**: o Silero VAD (embutido no app) escuta a gravação ao vivo para saber se alguém está
+  falando, e é isso que decide quando a reunião ficou em silêncio.
 - **Login**: OAuth do Google para apps de computador (navegador do sistema + PKCE). O token de login
   e as chaves de IA de cada conta ficam cifrados pelo sistema (Keychain no macOS, DPAPI no Windows);
   as chaves são apagadas ao sair da conta.
@@ -184,9 +205,9 @@ execução → **Artifacts**, ou `npm run dist` no próprio sistema.
 
 | Sistema | Arquivo | Observações |
 |---|---|---|
-| Windows 10/11 | `XMeeting-Notes-<versão>-win-x64.exe` | Instala para o seu usuário (sem admin) e cria atalho na Área de Trabalho. O Windows pode avisar "editor desconhecido": clique em **Mais informações → Executar assim mesmo**. |
-| macOS 14.2+ (Apple Silicon) | `XMeeting-Notes-<versão>-mac-arm64.dmg` | Arraste para **Aplicativos**. O app não é assinado pela Apple, então na primeira vez o macOS diz que não pôde verificá-lo: clique em **OK** (não em "Mover para o Lixo"), abra **Ajustes do Sistema → Privacidade e Segurança**, desça até "XMeeting Notes foi bloqueado" e clique em **Abrir Mesmo Assim**. Ou, no Terminal: `xattr -dr com.apple.quarantine "/Applications/XMeeting Notes.app"`. Na primeira gravação, permita **Microfone** e **Gravação de áudio do sistema**. |
-| Linux (x64) | `.AppImage` ou `.deb` | AppImage: `chmod +x` e execute (pode precisar do pacote `libfuse2`). `.deb`: `sudo apt install ./arquivo.deb`. |
+| Windows 10/11 | `XMeeting-Notes-<versão>-win-x64.exe` | Instala para o seu usuário (sem admin) e cria atalho na Área de Trabalho. O Windows pode avisar "editor desconhecido": clique em **Mais informações → Executar assim mesmo**. O som da chamada não precisa de permissão; o microfone precisa estar liberado em **Configurações → Privacidade e segurança → Microfone → Permitir que aplicativos da área de trabalho acessem o microfone**. |
+| macOS 14.2+ (Apple Silicon) | `XMeeting-Notes-<versão>-mac-arm64.dmg` | Arraste para **Aplicativos**. O app não é assinado pela Apple, então na primeira vez o macOS diz que não pôde verificá-lo: clique em **OK** (não em "Mover para o Lixo"), abra **Ajustes do Sistema → Privacidade e Segurança**, desça até "XMeeting Notes foi bloqueado" e clique em **Abrir Mesmo Assim**. Ou, no Terminal: `xattr -dr com.apple.quarantine "/Applications/XMeeting Notes.app"`. Depois libere em **Ajustes do Sistema → Privacidade e Segurança**: **Microfone** e **Gravação do Áudio do Sistema e da Tela** (a seção de cima; sem ela o app não ouve a chamada) e reabra o app. Se faltar, o app avisa com um botão que abre os Ajustes. |
+| Linux (x64) | `.AppImage` ou `.deb` | Para ouvir a chamada, o app usa o pacote `pulseaudio-utils` (funciona com PulseAudio e PipeWire). `.deb`: `sudo apt install ./arquivo.deb` (ou duplo clique), que já instala o pacote junto. AppImage: `chmod +x` e execute (pode precisar do pacote `libfuse2`); se faltar o `pulseaudio-utils`, o app oferece **Instalar agora** e pede a sua senha. |
 
 ### Atualizações
 
@@ -210,7 +231,7 @@ procuravam atualização.
 - Linux: `~/.config/XMeetingNotes`
 
 ```
-meetings/<id>/meta.json        título, data, anotações, status
+meetings/<id>/meta.json        título, data, anotações, status e o diagnóstico do áudio da gravação
 meetings/<id>/mic.webm         sua trilha
 meetings/<id>/system.webm      trilha dos outros
 meetings/<id>/audio.m4a        áudio completo da reunião
@@ -218,7 +239,7 @@ meetings/<id>/transcript.json  transcrição
 meetings/<id>/summary.json     resumo
 session.bin                    login (cifrado pelo sistema)
 gemini-keys.bin                chaves de IA de cada conta (cifrado pelo sistema)
-models/stt/                    modelos de transcrição no computador (baixados no primeiro uso)
+models/stt/                    modelos de transcrição e de separação de vozes (baixados no primeiro uso)
 ```
 
 Ao abrir, a versão nova apaga o modelo do Whisper das versões anteriores (`models/onnx-community` e
@@ -229,14 +250,14 @@ Ao abrir, a versão nova apaga o modelo do Whisper das versões anteriores (`mod
 - **Use fones de ouvido.** Sem eles, o microfone também capta a voz dos outros saindo da caixa de som
   (o app descarta ecos óbvios, mas o resultado fica melhor com fone).
 - **O som do sistema não pode estar no mudo**: no mudo, o sistema entrega silêncio para a gravação.
-  O app avisa se o áudio do sistema ficar zerado por 20 s.
-- A chamada deve usar o **dispositivo de som padrão** do sistema; senão, só um lado é gravado.
-- O app sempre separa **você** (microfone) dos **outros** (som do computador). Separar cada participante
-  da chamada só existe no Gemini e é experimental: com 3 ou mais pessoas, algumas falas podem ir para o
-  participante errado, e a numeração pode recomeçar a cada 25 min de fala.
+  O app avisa se o áudio do sistema ficar zerado por 20 s. Antes de uma reunião importante, use
+  **Configurações → Testar áudio**.
+- A separação dos participantes é pela voz: duas pessoas com a voz muito parecida, numa ligação ruim,
+  podem aparecer como uma só. Quem fala no mesmo computador que você aparece como "Você".
+- A parada automática pergunta antes de parar. Se outras pessoas conversarem perto do seu microfone
+  depois que a chamada acabou, isso conta como fala, e o app só pergunta quando elas pararem.
 - A transcrição no computador usa bastante memória e processador. Em máquinas com 8 GB de RAM, feche
   outros programas pesados se ela ficar lenta.
-- macOS e Linux ainda não foram testados em máquina real.
 - Avise os participantes de que a reunião está sendo gravada.
 
 ## Desenvolvimento
@@ -247,7 +268,8 @@ npm run server                                   # servidor local (lê server/.e
 npm run try-gemini -- transcribe <audio.mp3>     # chama o Gemini direto e mostra a resposta crua
 npm run dist                                     # gera o instalador do sistema atual (pasta dist/)
 npm run selftest                                 # grava 30 s de verdade e transcreve (precisa de login)
-npx electron . --screenshot=<pasta>              # captura a tela inicial
+npx electron . --screenshot=<pasta>              # captura a tela inicial (ver electron/dev.js: --settings,
+                                                 #   --audio-test, --overtime-test, --demo=<id>...)
 ```
 
 Estrutura: `electron/` (processo principal, login, gravação, ffmpeg, transcrição, resumo),
@@ -255,8 +277,9 @@ Estrutura: `electron/` (processo principal, login, gravação, ffmpeg, transcri�
 
 ## Próximos passos
 
-- Separar os participantes da chamada também na transcrição no computador.
+- Dar nome aos participantes (trocar "Participante 1" por "Ana" e valer para a reunião toda).
 - Importar a transcrição e as anotações do Gemini do próprio Google Meet, quando existirem (sem custo de API).
 - Publicar o servidor no Google Cloud Run e guardar o consumo por usuário num banco.
-- Assinatura de código (remove os avisos de "editor desconhecido" no Windows e no macOS e permite a
-  atualização sozinha no macOS).
+- Assinatura de código da Apple e da Microsoft (remove os avisos de "editor desconhecido" e permite a
+  atualização sozinha no macOS). Hoje o Mac usa um certificado próprio, que só mantém a permissão de
+  gravar o som entre as atualizações.
