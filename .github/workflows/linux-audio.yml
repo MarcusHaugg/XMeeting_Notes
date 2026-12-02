@@ -10,12 +10,13 @@ on:
 
 jobs:
   audio:
-    name: som (${{ matrix.server }})
+    name: som (${{ matrix.server }}, ${{ matrix.mode }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         server: [pipewire, pulseaudio]
+        mode: [fonte, appimage]
     steps:
       - uses: actions/checkout@v4
 
@@ -38,5 +39,12 @@ jobs:
           fi
           sudo apt-get install -y -qq xvfb dbus-x11 espeak-ng libnss3 libgbm1 libasound2t64
 
-      - name: Gravar uma chamada com fone (saída que não é a padrão)
-        run: bash scripts/linux-audio-test.sh ${{ matrix.server }}
+      # O AppImage de verdade (o que as pessoas instalam), para pegar diferenças do app empacotado.
+      - name: Montar o AppImage
+        if: matrix.mode == 'appimage'
+        run: |
+          echo '{"googleClientId":"teste","googleClientSecret":"","backendUrl":"","companyDomains":""}' > app-config.json
+          npx electron-builder --linux AppImage --publish never
+
+      - name: Gravar uma chamada com fone (saída que não é a padrão, volume 20%)
+        run: bash scripts/linux-audio-test.sh ${{ matrix.server }} ${{ matrix.mode }}

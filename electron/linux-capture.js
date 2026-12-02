@@ -3,10 +3,14 @@
 // O "loopback" do Chromium no Linux só grava a saída de áudio PADRÃO. Com fone Bluetooth/USB (o
 // normal em reunião online) a chamada costuma tocar em outra saída, ou a saída muda no meio (o
 // Bluetooth troca de perfil quando o microfone do fone liga), e a trilha "Outros" saía muda.
-// Aqui gravamos o "monitor" (o que está tocando) de TODAS as saídas do PulseAudio/PipeWire com o
-// parec, conferindo a lista a cada 1,5 s: saída nova entra, saída que sumiu sai. Cada saída vira um
-// arquivo Opus; no fim, eles são misturados no lugar certo do tempo (system-native.webm) e o app usa
-// a captura que mais ouviu fala (esta ou a do Chromium).
+// Aqui gravamos com o parec, conferindo a cada 1,5 s o que entrou e o que saiu:
+//   - cada SAÍDA de som (o "monitor": tudo que toca nela). No PulseAudio o monitor vem DEPOIS do
+//     volume da saída: com o fone Bluetooth em 20%, a gravação saía ~40 dB mais baixa;
+//   - cada PROGRAMA tocando som (Chrome com o Meet, Zoom, Teams...), direto do programa
+//     (--monitor-stream): não depende de qual saída nem do volume dela.
+// Cada um vira um arquivo Opus; no fim, as duas capturas são misturadas no lugar certo do tempo e o
+// app fica com a que mais ouviu fala (por programa, se ela ouviu quase tanto), ou com a do Chromium.
+// A trilha escolhida ainda é nivelada se tiver saído fraca.
 //
 // Precisa de "pactl" e "parec" (pacote pulseaudio-utils; funciona também com PipeWire).
 import { spawn, spawnSync } from 'node:child_process';
@@ -23,14 +27,19 @@ const MAX_SINKS = 8;
 
 const sh = { pactl: process.env.XMEETING_PACTL || 'pactl', parec: process.env.XMEETING_PAREC || 'parec' };
 
-/** O computador tem o que é preciso? Devolve null se sim, ou o motivo em português. */
+/**
+ * O computador tem o que é preciso? Devolve null se sim, ou o motivo em português.
+ * "Não encontrado" só quando o programa não existe mesmo; qualquer outro erro vem com a mensagem do
+ * sistema (antes, qualquer resposta diferente virava "instale o pulseaudio-utils", mesmo instalado).
+ */
 export function linuxCaptureProblem() {
-  const ok = (cmd, args) => {
-    const r = spawnSync(cmd, args, { timeout: 3000, encoding: 'utf8' });
-    return !r.error && r.status === 0;
-  };
-  if (!ok(sh.pactl, ['info'])) return 'O app não encontrou o "pactl" (PulseAudio/PipeWire). Instale o pacote pulseaudio-utils.';
-  if (!ok(sh.parec, ['--version'])) return 'O app não encontrou o "parec". Instale o pacote pulseaudio-utils.';
+  const run = (cmd, args) => spawnSync(cmd, args, { timeout: 8000, encoding: 'utf8' });
+  const detail = (r) => (r.error?.message || r.stderr || r.stdout || '').trim().split('\n').pop() || `código ${r.status}`;
+  const parec = run(sh.parec, ['--version']);
+  if (parec.error?.code === 'ENOENT') return 'O app não encontrou o "parec". Instale o pacote pulseaudio-utils.';
+  const pactl = run(sh.pactl, ['info']);
+  if (pactl.error?.code === 'ENOENT') return 'O app não encontrou o "pactl". Instale o pacote pulseaudio-utils.';
+  if (pactl.status !== 0 || pactl.error) return `O sistema de som (PulseAudio/PipeWire) não respondeu ao pactl: ${detail(pactl)}`;
   return null;
 }
 
@@ -53,7 +62,7 @@ export function parseSinkInputs(text) {
   for (const line of String(text).split('\n')) {
     const head = /^Sink Input #(\d+)/.exec(line);
     if (head) {
-      cur = { index: Number(head[1]), sink: null, app: null, mute: false, volume: null };
+      cur = { index: Number(head[1]), sink: null, app: null, mute: false, volume: null, pid: null, binary: null };
       out.push(cur);
       continue;
     }
@@ -64,6 +73,8 @@ export function parseSinkInputs(text) {
     else if ((m = /^Mute: (\w+)/.exec(t))) cur.mute = m[1] === 'yes';
     else if ((m = /^Volume: .*?(\d+)%/.exec(t))) cur.volume = Number(m[1]);
     else if ((m = /^application\.name = "(.*)"/.exec(t))) cur.app = m[1];
+    else if ((m = /^application\.process\.id = "(\d+)"/.exec(t))) cur.pid = Number(m[1]);
+    else if ((m = /^application\.process\.binary = "(.*)"/.exec(t))) cur.binary = m[1];
   }
   return out;
 }
@@ -126,14 +137,39 @@ export function parseSinks(text) {
     .slice(0, MAX_SINKS);
 }
 
-function listSinks() {
-  return new Promise((resolve) => {
-    const proc = spawn(sh.pactl, ['list', 'short', 'sinks']);
-    let out = '';
-    proc.stdout.on('data', (d) => (out += d));
-    proc.on('error', () => resolve(null));
-    proc.on('close', (code) => resolve(code === 0 ? parseSinks(out) : null));
-  });
+async function listSinks() {
+  const out = await runText(sh.pactl, ['list', 'short', 'sinks']);
+  return out === null ? null : parseSinks(out);
+}
+
+/** Os processos deste app (ele e os filhos): o som dele mesmo não entra na gravação. */
+function ownPids() {
+  const own = new Set([process.pid]);
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000 });
+  const pairs = String(r.stdout ?? '')
+    .split('\n')
+    .map((l) => l.trim().split(/\s+/).map(Number))
+    .filter(([pid, ppid]) => pid && ppid);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [pid, ppid] of pairs) {
+      if (own.has(ppid) && !own.has(pid)) {
+        own.add(pid);
+        grew = true;
+      }
+    }
+  }
+  return own;
+}
+
+/** Programas tocando som agora, menos o próprio XMeeting: [{ index, app }]. */
+export function otherStreams(inputs, own) {
+  return inputs.filter((i) => !own.has(i.pid) && !/xmeeting/i.test(`${i.app ?? ''} ${i.binary ?? ''}`)).slice(0, MAX_SINKS);
+}
+
+async function listStreams() {
+  const out = await runText(sh.pactl, ['list', 'sink-inputs']);
+  return out === null ? null : otherStreams(parseSinkInputs(out), ownPids());
 }
 
 /** RMS de um pedaço de PCM s16le (0..1). */
@@ -158,8 +194,8 @@ export class SinkMonitorCapture {
     this.fixedStart = startedAt; // começo da gravação (quando a captura liga depois, no meio dela)
     this.onLevel = onLevel;
     this.onPcm = onPcm; // (saída, Buffer s16le 16 kHz): para o detector de voz
-    this.active = new Map(); // nome da saída → { parec, ffmpeg, level }
-    this.entries = []; // [{ sink, file, offsetMs }]
+    this.active = new Map(); // "sink:<nome>" ou "stream:<número>" → { parec, ffmpeg, level }
+    this.entries = []; // [{ kind: 'sink'|'stream', sink, app?, file, offsetMs }]
     this.startedAt = 0;
     this.timer = null;
     this.levelTimer = null;
@@ -190,23 +226,28 @@ export class SinkMonitorCapture {
 
   async sync() {
     if (this.stopped) return;
-    const sinks = await listSinks();
-    if (!sinks || this.stopped) return;
-    for (const [name, a] of this.active) {
-      if (!sinks.includes(name) || a.exited) this.close(name); // saída sumiu (ex.: Bluetooth trocou de perfil)
+    const [sinks, streams] = await Promise.all([listSinks(), listStreams()]);
+    if (this.stopped) return;
+    const wanted = new Map();
+    for (const name of sinks ?? []) wanted.set(`sink:${name}`, { kind: 'sink', sink: name, args: ['-d', `${name}.monitor`] });
+    for (const st of streams ?? []) wanted.set(`stream:${st.index}`, { kind: 'stream', sink: `programa ${st.app ?? st.index}`, app: st.app, args: [`--monitor-stream=${st.index}`] });
+    for (const [key, a] of this.active) {
+      // saída ou programa que sumiu (ex.: Bluetooth trocou de perfil, chamada encerrada)
+      const gone = key.startsWith('sink:') ? sinks && !wanted.has(key) : streams && !wanted.has(key);
+      if (gone || a.exited) this.close(key);
     }
-    for (const name of sinks) {
-      // Uma saída cujo parec cai logo ao abrir não é reaberta para sempre (cada tentativa vira um arquivo).
-      if (!this.active.has(name) && (this.failures.get(name) ?? 0) < 3) this.open(name);
+    for (const [key, w] of wanted) {
+      // Uma fonte cujo parec cai logo ao abrir não é reaberta para sempre (cada tentativa vira um arquivo).
+      if (!this.active.has(key) && (this.failures.get(key) ?? 0) < 3) this.open(key, w);
     }
   }
 
-  open(sink) {
-    const file = `system-sink-${++this.count}.webm`;
+  open(key, { kind, sink, app = null, args: source }) {
+    const file = `system-${kind}-${++this.count}.webm`;
     const offsetMs = Date.now() - this.startedAt;
     // node.dont-reconnect: no PipeWire, quando a saída some (ex.: o fone Bluetooth troca de perfil),
     // a gravação seria levada para a entrada padrão, o MICROFONE. Assim ela só termina.
-    const parec = spawn(sh.parec, ['-d', `${sink}.monitor`, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true']);
+    const parec = spawn(sh.parec, [...source, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true']);
     const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', 'pipe:0', '-c:a', 'libopus', '-b:a', '32k', '-y', path.join(this.dir, file)]);
     const a = { parec, ffmpeg, level: 0, exited: false };
     const stat = this.sinkStats.get(sink) ?? { sink, peak: 0, activeSec: 0, seconds: 0 };
@@ -219,27 +260,27 @@ export class SinkMonitorCapture {
       stat.seconds += sec;
       stat.peak = Math.max(stat.peak, level);
       if (level > 0.002) stat.activeSec += sec;
-      this.onPcm?.(sink, d);
+      this.onPcm?.(key, d);
       if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.write(d);
     });
     parec.on('error', () => (a.exited = true));
     parec.on('close', () => {
       a.exited = true;
-      if (!this.stopped && Date.now() - openedAt < 3000) this.failures.set(sink, (this.failures.get(sink) ?? 0) + 1);
+      if (!this.stopped && Date.now() - openedAt < 3000) this.failures.set(key, (this.failures.get(key) ?? 0) + 1);
       ffmpeg.stdin.end();
     });
     ffmpeg.stdin.on('error', () => {});
     ffmpeg.on('error', () => {});
     a.done = new Promise((resolve) => ffmpeg.on('close', resolve));
-    this.active.set(sink, a);
-    this.entries.push({ sink, file, offsetMs });
+    this.active.set(key, a);
+    this.entries.push({ kind, sink, app, file, offsetMs });
     this.writeManifest();
   }
 
-  close(sink) {
-    const a = this.active.get(sink);
+  close(key) {
+    const a = this.active.get(key);
     if (!a) return;
-    this.active.delete(sink);
+    this.active.delete(key);
     a.parec.kill('SIGTERM'); // o ffmpeg fecha o arquivo quando a entrada termina
   }
 
@@ -268,14 +309,14 @@ export class SinkMonitorCapture {
  * Junta os arquivos de cada saída numa trilha só, cada um no seu lugar do tempo.
  * Devolve o caminho do arquivo misturado, ou null se não houve captura própria.
  */
-export async function mixSinkCaptures(dir) {
+export async function mixSinkCaptures(dir, kind = 'sink') {
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(path.join(dir, MANIFEST), 'utf8'));
   } catch {
     return null;
   }
-  const entries = (manifest.entries ?? []).filter((e) => {
+  const entries = (manifest.entries ?? []).filter((e) => (e.kind ?? 'sink') === kind).filter((e) => {
     try {
       return fs.statSync(path.join(dir, e.file)).size > 200;
     } catch {
@@ -283,7 +324,7 @@ export async function mixSinkCaptures(dir) {
     }
   });
   if (entries.length === 0) return null;
-  const out = path.join(dir, MIXED);
+  const out = path.join(dir, kind === 'sink' ? MIXED : `system-native-${kind}.webm`);
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error'];
   for (const e of entries) args.push('-i', path.join(dir, e.file));
   const delayed = entries.map((e, i) => `[${i}:a]aresample=${RATE},adelay=${Math.max(0, Math.round(e.offsetMs))}:all=1[a${i}]`);
@@ -310,30 +351,81 @@ function cleanupSinkCaptures(dir) {
   fs.rmSync(path.join(dir, MANIFEST), { force: true });
 }
 
-const speechIn = async (file) => (fs.existsSync(file) && fs.statSync(file).size > 0 ? speechSeconds(await decodePcm(file)) : 0);
+const measure = async (file) => {
+  if (!file || !fs.existsSync(file) || fs.statSync(file).size === 0) return { sec: 0, peakDb: -Infinity };
+  const pcm = await decodePcm(file);
+  return { sec: speechSeconds(pcm), peakDb: speechPeakDb(pcm) };
+};
+
+/** Pico "de verdade" da trilha em dB (o 99,9º percentil, para um estalo não contar). */
+export function speechPeakDb(pcm) {
+  const step = Math.max(1, Math.floor(pcm.length / 400_000)); // amostra até ~400 mil pontos
+  const abs = [];
+  for (let i = 0; i < pcm.length; i += step) abs.push(Math.abs(pcm[i]));
+  if (!abs.length) return -Infinity;
+  abs.sort((a, b) => a - b);
+  const p = abs[Math.floor(abs.length * 0.999)] / 32768;
+  return p > 0 ? 20 * Math.log10(p) : -Infinity;
+}
+
+const TARGET_PEAK_DB = -3;
+const MAX_BOOST_DB = 40;
+
+/** Sobe o volume de uma trilha que saiu fraca (pico abaixo de -12 dB), até +40 dB. Devolve o ganho. */
+async function boostIfQuiet(file, peakDb) {
+  if (!Number.isFinite(peakDb) || peakDb > -12) return 0;
+  const gain = Math.min(MAX_BOOST_DB, TARGET_PEAK_DB - peakDb);
+  const tmp = `${file}.nivelado.webm`;
+  await new Promise((resolve, reject) => {
+    const proc = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', file, '-af', `volume=${gain.toFixed(1)}dB,alimiter=limit=0.95`, '-c:a', 'libopus', '-b:a', '32k', '-y', tmp], { windowsHide: true });
+    proc.on('error', reject);
+    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error('ffmpeg falhou ao nivelar o som dos outros'))));
+  });
+  fs.renameSync(tmp, file);
+  return Math.round(gain);
+}
 
 /**
- * Depois da gravação: mistura a captura própria e fica com a trilha do sistema que mais ouviu
- * fala. Se for a própria, ela vira o system.webm (o do Chromium fica como system-chromium.webm).
- * Devolve null se não houve captura própria, ou { source: 'native'|'chromium', nativeSec, chromiumSec }.
+ * Depois da gravação: mistura a captura própria (por saída e por programa) e fica com a trilha do
+ * sistema que mais ouviu fala. Por programa ganha se ouviu quase tanto quanto por saída (ela não
+ * depende do volume). Se a escolhida for a própria, vira o system.webm (o do Chromium fica como
+ * system-chromium.webm) e é nivelada se tiver saído fraca.
+ * Devolve null se não houve captura própria, ou
+ * { source: 'native'|'chromium', via: 'stream'|'sink'|null, nativeSec, chromiumSec, sinkSec, streamSec, peakDb, boostDb }.
  */
 export async function adoptBestSystemTrack(dir) {
-  const mixed = await mixSinkCaptures(dir);
-  if (!mixed) {
+  const bySink = await mixSinkCaptures(dir, 'sink');
+  const byStream = await mixSinkCaptures(dir, 'stream');
+  if (!bySink && !byStream) {
     cleanupSinkCaptures(dir);
     return null;
   }
   const chromium = path.join(dir, 'system.webm');
-  const nativeSec = await speechIn(mixed);
-  const chromiumSec = await speechIn(chromium);
+  const [sink, stream, chrome] = [await measure(bySink), await measure(byStream), await measure(chromium)];
+  const useStream = stream.sec > 0 && stream.sec >= sink.sec * 0.8;
+  const native = useStream ? { file: byStream, ...stream, via: 'stream' } : { file: bySink, ...sink, via: 'sink' };
   let source = 'chromium';
-  if (nativeSec > chromiumSec) {
+  let boostDb = 0;
+  if (native.file && native.sec > chrome.sec) {
     if (fs.existsSync(chromium)) fs.renameSync(chromium, path.join(dir, 'system-chromium.webm'));
-    fs.renameSync(mixed, chromium);
+    fs.renameSync(native.file, chromium);
     source = 'native';
-  } else {
-    fs.rmSync(mixed, { force: true });
+    boostDb = await boostIfQuiet(chromium, native.peakDb).catch(() => 0);
+  } else if (chrome.sec > 0) {
+    boostDb = await boostIfQuiet(chromium, chrome.peakDb).catch(() => 0);
   }
+  for (const f of [bySink, byStream]) if (f && f !== native.file) fs.rmSync(f, { force: true });
+  if (source !== 'native' && native.file) fs.rmSync(native.file, { force: true });
   cleanupSinkCaptures(dir);
-  return { source, nativeSec: Math.round(nativeSec), chromiumSec: Math.round(chromiumSec) };
+  const r1 = (x) => (Number.isFinite(x) ? Math.round(x) : null);
+  return {
+    source,
+    via: source === 'native' ? native.via : null,
+    nativeSec: r1(native.sec),
+    chromiumSec: r1(chrome.sec),
+    sinkSec: r1(sink.sec),
+    streamSec: r1(stream.sec),
+    peakDb: r1(source === 'native' ? native.peakDb : chrome.peakDb),
+    boostDb,
+  };
 }

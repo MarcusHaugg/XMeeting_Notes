@@ -5,11 +5,15 @@
 # voz em português toca no fone; no meio, o fone "troca de perfil" (a saída some e volta com outro
 # nome, como o Bluetooth faz quando o microfone do fone liga). Confere que a voz entrou na gravação.
 # Resultado nos avisos públicos da execução (::notice / ::error).
+# $2 = fonte (roda o código direto) | appimage (monta e roda o AppImage de verdade).
+# O fone fica com o volume em 20%: no PulseAudio, a gravação pela saída sai ~40 dB mais baixa, que é
+# o "Outros quase mudo" visto no Linux; o app precisa gravar direto do programa ou nivelar.
 set -u
 SERVER="${1:-pipewire}"
+MODE="${2:-fonte}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-note() { echo "::notice title=Som no Linux ($SERVER)::$*"; }
-fail() { echo "::error title=Som no Linux ($SERVER)::$*"; exit 1; }
+note() { echo "::notice title=Som no Linux ($SERVER, $MODE)::$*"; }
+fail() { echo "::error title=Som no Linux ($SERVER, $MODE)::$*"; exit 1; }
 
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -27,6 +31,7 @@ pactl load-module module-null-sink sink_name=alto_falantes sink_properties=devic
 pactl load-module module-null-sink sink_name=fone_bluetooth sink_properties=device.description=Fone >/dev/null
 sleep 1
 pactl set-default-sink alto_falantes
+pactl set-sink-volume fone_bluetooth 20%
 note "$(pactl info | grep -E 'Server Name|Default Sink' | tr '\n' ' ')"
 
 FALA="$(mktemp -d)/fala.wav"
@@ -44,13 +49,22 @@ echo '{"loginItemConfigured":true,"notifyMeetings":false}' > "$DATA/XMeetingNote
   ID=$(pactl list short modules | awk '/sink_name=fone_bluetooth/ {print $1}')
   pactl unload-module "$ID"
   pactl load-module module-null-sink sink_name=fone_bluetooth_handsfree sink_properties=device.description=Fone-HFP >/dev/null
+  pactl set-sink-volume fone_bluetooth_handsfree 20%
   sleep 3
   paplay --device=fone_bluetooth_handsfree "$FALA"
 ) &
 CALL=$!
 
 cd "$ROOT"
-LOCALAPPDATA="$DATA" XMEETING_GOOGLE_CLIENT_ID=teste timeout 180 xvfb-run -a npx electron . --no-sandbox \
+if [ "$MODE" = appimage ]; then
+  APP="$(ls "$ROOT"/dist/*.AppImage | head -1)"
+  [ -n "$APP" ] || fail "o AppImage não foi montado"
+  chmod +x "$APP"
+  RUN=("$APP" --appimage-extract-and-run)
+else
+  RUN=(npx electron .)
+fi
+LOCALAPPDATA="$DATA" XMEETING_GOOGLE_CLIENT_ID=teste timeout 180 xvfb-run -a "${RUN[@]}" --no-sandbox \
   --selftest=32 --no-transcribe --keep --screenshot="$DATA/telas" --fake-user=teste@gmail.com --fake-no-calendar \
   > "$DATA/log.txt" 2>&1
 wait "$CALL" 2>/dev/null
@@ -63,14 +77,18 @@ const m = require(process.argv[1]);
 const fala = 2 * Number(process.argv[2]);
 const pick = m.systemCapture ?? {};
 const linux = m.captureInfo?.linux ?? {};
-const resumo = `status=${m.status} trilha do sistema=${pick.source ?? "chromium (sem captura própria)"} fala na captura própria=${pick.nativeSec ?? "-"} s, no Chromium=${pick.chromiumSec ?? "-"} s (tocadas ${fala.toFixed(0)} s) problema=${m.captureInfo?.nativeProblem ?? "nenhum"} audioProblem=${m.audioProblem ?? "nenhum"} saídas=${(linux.sinks ?? []).map((s) => s.name).join(",")}`;
+const resumo = `status=${m.status} trilha=${pick.source ?? "chromium (sem captura própria)"} via=${pick.via ?? "-"} fala: por saída ${pick.sinkSec ?? "-"} s, por programa ${pick.streamSec ?? "-"} s, Chromium ${pick.chromiumSec ?? "-"} s (tocadas ${fala.toFixed(0)} s) pico=${pick.peakDb ?? "-"} dB ganho=${pick.boostDb ?? 0} dB problema=${m.captureInfo?.nativeProblem ?? "nenhum"} audioProblem=${m.audioProblem ?? "nenhum"} saídas=${(linux.sinks ?? []).map((s) => s.name).join(",")}`;
 console.log(`::notice title=Resultado::${resumo}`);
+if (m.captureInfo?.nativeProblem) process.exit(5);
 if (m.status !== "ready") process.exit(2);
 if (pick.source !== "native") process.exit(3);
 if ((pick.nativeSec ?? 0) < fala * 0.6) process.exit(4); // as duas falas, antes e depois da troca de perfil
+if ((pick.peakDb ?? -99) + (pick.boostDb ?? 0) < -12) process.exit(6); // gravou, mas baixo demais
 ' "$META" "$(soxi -D "$FALA" 2>/dev/null || python3 -c "import wave,sys; w=wave.open(sys.argv[1]); print(w.getnframes()/w.getframerate())" "$FALA")"
 case $? in
-  0) note "OK: a voz tocada no fone (saída não padrão) foi gravada, antes e depois da troca de perfil." ;;
+  0) note "OK: a voz tocada no fone (saída não padrão, volume 20%) foi gravada em volume normal, antes e depois da troca de perfil." ;;
+  5) fail "o app achou que falta o componente de som (o aviso falso de instalar o pulseaudio-utils)" ;;
+  6) fail "gravou a voz, mas baixa demais" ;;
   2) fail "a reunião não ficou pronta" ;;
   3) fail "o app não usou a captura própria do Linux (a voz no fone não foi ouvida)" ;;
   4) fail "a captura própria ouviu menos fala do que a tocada (perdeu a troca de perfil?)" ;;
