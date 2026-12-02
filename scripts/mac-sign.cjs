@@ -39,6 +39,13 @@ exports.default = async function macSign(context) {
   const keychain = path.join(tmp, 'sign.keychain-db');
   const run = (cmd, args) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
   const der = Buffer.from(p12, 'base64');
+  const searchList = () =>
+    run('security', ['list-keychains', '-d', 'user'])
+      .split('\n')
+      .map((l) => l.trim().replace(/^"|"$/g, ''))
+      .filter(Boolean);
+  let originalList = null;
+  let identities = '';
   // Para comparar com os arquivos locais (dist/assinatura-mac) quando a senha "não abre" o certificado.
   const seen = `certificado ${der.length} bytes (${fingerprint(der)}), senha ${password.length} caracteres (${fingerprint(password)})`;
   try {
@@ -47,9 +54,23 @@ exports.default = async function macSign(context) {
     run('security', ['create-keychain', '-p', 'xmeeting', keychain]);
     run('security', ['unlock-keychain', '-p', 'xmeeting', keychain]);
     run('security', ['import', p12File, '-k', keychain, '-P', password, '-T', '/usr/bin/codesign']);
-    run('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:', '-s', '-k', 'xmeeting', keychain]);
-    // O certificado não é "confiável" para a Apple (não é dela), mas o codesign assina com ele pelo hash.
-    const hash = /\b([0-9A-F]{40})\b/.exec(run('security', ['find-identity', '-p', 'codesigning', keychain]))?.[1];
+    run('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', 'xmeeting', keychain]);
+    // No GitHub (macOS 26) o codesign só achou o certificado com o chaveiro na lista de busca e o
+    // certificado marcado como confiável para assinar código (lá há sudo sem senha). Aqui no Mac do
+    // Marcus nada disso foi preciso; sem sudo, a confiança é pulada.
+    originalList = searchList();
+    run('security', ['list-keychains', '-d', 'user', '-s', keychain, ...originalList]);
+    if (process.env.GITHUB_ACTIONS) {
+      const pem = path.join(tmp, 'cert.pem');
+      fs.writeFileSync(pem, run('security', ['find-certificate', '-a', '-p', keychain]));
+      try {
+        run('sudo', ['-n', 'security', 'add-trusted-cert', '-d', '-r', 'trustRoot', '-p', 'codeSign', '-k', '/Library/Keychains/System.keychain', pem]);
+      } catch (err) {
+        console.log(`  • mac-sign: não marquei o certificado como confiável (${String(err.stderr || err.message).trim().split('\n').pop()})`);
+      }
+    }
+    identities = run('security', ['find-identity', '-p', 'codesigning', keychain]);
+    const hash = /\b([0-9A-F]{40})\b/.exec(identities)?.[1];
     if (!hash) throw new Error('o certificado do MAC_SIGN_P12 não serve para assinar código');
     // --deep assina por dentro (frameworks, apps auxiliares) com o identificador de cada um.
     run('codesign', ['--force', '--deep', '--timestamp=none', '--keychain', keychain, '--sign', hash, app]);
@@ -64,8 +85,16 @@ exports.default = async function macSign(context) {
     } catch {
       /* fica a do electron-builder */
     }
-    annotate('warning', `Não consegui assinar com o certificado próprio (${reason}); recebi ${seen}. O app saiu com a assinatura ad-hoc.`);
+    const listed = identities.replace(/\s+/g, ' ').trim().slice(0, 300);
+    annotate('warning', `Não consegui assinar com o certificado próprio (${reason}); recebi ${seen}; o chaveiro listou: ${listed || 'nada'}. O app saiu com a assinatura ad-hoc.`);
   } finally {
+    if (originalList) {
+      try {
+        run('security', ['list-keychains', '-d', 'user', '-s', ...originalList]);
+      } catch {
+        /* a lista volta sozinha quando o chaveiro é apagado */
+      }
+    }
     try {
       run('security', ['delete-keychain', keychain]);
     } catch {
