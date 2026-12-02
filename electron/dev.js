@@ -20,6 +20,7 @@
 //                    ruído do ambiente e confere que pergunta "a reunião acabou?" e para sozinha
 //   --update-test    (app empacotado, com XMEETING_UPDATE_FEED=<servidor>) procura atualização, espera
 //                    baixar e fecha o app: o atualizador instala a versão nova ao fechar
+//   --width=N        largura da janela nas capturas de tela (ex.: 860, a mínima)
 //   --keep           não apaga a reunião de teste no final
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,6 +45,8 @@ export async function run({ app, win, transcriber, setQuitting }) {
   const demo = has('demo');
 
   if (win.webContents.isLoadingMainFrame()) await new Promise((r) => win.webContents.once('did-finish-load', r));
+  // --width=N: largura da janela nas capturas (ex.: 860, a mínima), para conferir o layout.
+  if (Number(value('width'))) win.setSize(Number(value('width')), win.getSize()[1]);
 
   const shot = async (name) => {
     if (!shotDir) return;

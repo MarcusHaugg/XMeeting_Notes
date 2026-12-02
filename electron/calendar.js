@@ -134,7 +134,7 @@ export function useFakeCalendarForScreenshots({ meetingNow = false, endingSoon =
     { id: 'f1', title: 'Daily do time de produto', start: at(0, 9, 30), end: at(0, 9, 45), allDay: false, link: { kind: 'meet', url: 'https://meet.google.com/abc-defg-hij' }, attendees: people('Você', 'Ana Souza', 'Bruno Lima', 'Carla Dias') },
     { id: 'f2', title: 'Proposta para o cliente Alfa', start: at(0, 14, 0), end: at(0, 15, 0), allDay: false, link: { kind: 'teams', url: 'https://teams.microsoft.com/l/meetup-join/x' }, attendees: people('Você', 'Diego Alfa') },
     { id: 'f3', title: 'Almoço', start: at(0, 12, 0), end: at(0, 13, 0), allDay: false, link: null, attendees: [] },
-    { id: 'f4', title: 'Revisão de custos', start: at(1, 10, 0), end: at(1, 11, 0), allDay: false, link: { kind: 'zoom', url: 'https://empresa.zoom.us/j/123' }, attendees: people('Você', 'Eva Rocha', 'Fábio Melo') },
+    { id: 'f4', title: 'Kick-off do projeto – Diagnóstico e implementação do ecossistema de dados com as equipes financeira, de compras e de tecnologia', start: at(1, 10, 0), end: at(1, 11, 0), allDay: false, link: { kind: 'zoom', url: 'https://empresa.zoom.us/j/123' }, attendees: people('Você', 'Eva Rocha', 'Fábio Melo') },
   ];
   if (meetingNow) {
     const now = Date.now();

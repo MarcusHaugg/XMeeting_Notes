@@ -129,7 +129,7 @@
   // ------------------------------------------------------------ agenda (tela inicial)
   const TIPS = `<ul class="tips">
       <li>Use fones de ouvido, para a sua voz não se misturar com a dos outros.</li>
-      <li>Teams, Meet e Zoom devem usar os dispositivos de som padrão do sistema.</li>
+      <li>Antes de uma reunião importante, confira o som em <strong>Configurações → Testar áudio</strong>.</li>
       <li>Avise os participantes de que a reunião está sendo gravada.</li>
     </ul>`;
   const LINK_LABEL = { meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', link: 'Chamada' };
