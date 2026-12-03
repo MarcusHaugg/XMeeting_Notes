@@ -42,6 +42,7 @@ FALA="0.3*sin(2*PI*220*t)*lt(mod(t,2),1.2)"
 case "$*" in
   *--monitor-stream=7*) SRC="aevalsrc='$FALA':s=16000:d=60" ;;
   *fone*) SRC="aevalsrc='0.01*$FALA':s=16000:d=60" ;;
+  *baixinho*) SRC="aevalsrc='0.001*$FALA':s=16000:d=60" ;;
   *) SRC="anullsrc=r=16000:cl=mono" ;;
 esac
 exec "${FFMPEG}" -hide_banner -loglevel error -re -f lavfi -i "$SRC" -t 60 -f s16le -ac 1 -ar 16000 pipe:1
@@ -141,4 +142,30 @@ test('o próprio app fica de fora mesmo com outro nome (pelos processos dele)', 
   const own = new Set([10, 11]);
   const inputs = capture.parseSinkInputs(streamBlock(1, 1, 'Chromium', 11) + streamBlock(2, 1, 'Zoom', 500) + streamBlock(3, 1, 'xmeeting-notes', 600));
   assert.deepEqual(capture.otherStreams(inputs, own).map((i) => i.app), ['Zoom']);
+});
+
+test('o navegador aberto pelo app (clicar em "Entrar") não é confundido com o próprio app', () => {
+  const exe = { 100: '/opt/XMeeting Notes/xmeeting-notes', 101: '/opt/XMeeting Notes/xmeeting-notes', 104: '/opt/XMeeting Notes/xmeeting-notes', 102: '/usr/bin/dash', 103: '/opt/google/chrome/chrome', 105: '/opt/google/chrome/chrome', 106: '/usr/bin/parec' };
+  // 100 = o app; 101 = janela; 104 = áudio do app; 102 = xdg-open; 103 = Chrome aberto por ele; 105 = áudio do Chrome
+  const pairs = [[101, 100], [102, 100], [103, 102], [104, 101], [105, 103], [106, 100]];
+  const own = capture.ownProcessTree(pairs, 100, (pid) => exe[pid] ?? null);
+  assert.deepEqual([...own].sort(), [100, 101, 104]);
+  const inputs = capture.parseSinkInputs(streamBlock(1, 1, 'Google Chrome', 105) + streamBlock(2, 1, 'Chromium', 104));
+  assert.deepEqual(capture.otherStreams(inputs, own).map((i) => i.app), ['Google Chrome']);
+});
+
+test('fone com volume bem baixo e sem gravação por programa: a chamada não é descartada', async () => {
+  const meeting = path.join(dir, 'muito-baixo');
+  fs.mkdirSync(meeting);
+  assert.equal(spawnSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '5', '-c:a', 'libopus', '-y', path.join(meeting, 'system.webm')]).status, 0);
+  fs.writeFileSync(streamsFile, '');
+  fs.writeFileSync(sinksFile, `${sinkLine(1, 'alsa_output.hdmi-stereo')}\n${sinkLine(2, 'bluez_output.baixinho.a2dp-sink')}\n`);
+  const rec = new capture.SinkMonitorCapture(meeting);
+  await rec.start();
+  await wait(4500);
+  await rec.stop();
+  const pick = await capture.adoptBestSystemTrack(meeting);
+  assert.equal(pick.source, 'native', `ficou com o Chromium mudo (pico ${pick.peakDb} dB, fala ${pick.nativeSec} s)`);
+  assert.ok(pick.peakDb < -55, `a gravação deveria ter saído bem baixa (pico ${pick.peakDb} dB)`);
+  assert.ok(pick.nativeSec >= 2 && pick.boostDb >= 45, `fala ${pick.nativeSec} s, ganho ${pick.boostDb} dB`);
 });

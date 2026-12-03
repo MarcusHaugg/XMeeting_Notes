@@ -142,24 +142,42 @@ async function listSinks() {
   return out === null ? null : parseSinks(out);
 }
 
-/** Os processos deste app (ele e os filhos): o som dele mesmo não entra na gravação. */
-function ownPids() {
-  const own = new Set([process.pid]);
-  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000 });
-  const pairs = String(r.stdout ?? '')
-    .split('\n')
-    .map((l) => l.trim().split(/\s+/).map(Number))
-    .filter(([pid, ppid]) => pid && ppid);
+/**
+ * Os processos deste app: o som deles não entra na gravação. Só os que rodam o MESMO executável
+ * (janela, áudio, GPU, detector de voz...). Um programa aberto pelo app (o navegador que abre ao
+ * clicar em "Entrar" na reunião, via xdg-open) também é "filho" dele, mas é exatamente a chamada:
+ * antes ele entrava como "próprio" e o som da reunião era descartado.
+ */
+export function ownProcessTree(pairs, root, exeOf) {
+  const mine = exeOf(root);
+  const own = new Set([root]);
   for (let grew = true; grew; ) {
     grew = false;
     for (const [pid, ppid] of pairs) {
-      if (own.has(ppid) && !own.has(pid)) {
+      if (own.has(ppid) && !own.has(pid) && mine && exeOf(pid) === mine) {
         own.add(pid);
         grew = true;
       }
     }
   }
   return own;
+}
+
+function exeOf(pid) {
+  try {
+    return fs.readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return null;
+  }
+}
+
+function ownPids() {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000 });
+  const pairs = String(r.stdout ?? '')
+    .split('\n')
+    .map((l) => l.trim().split(/\s+/).map(Number))
+    .filter(([pid, ppid]) => pid && ppid);
+  return ownProcessTree(pairs, process.pid, exeOf);
 }
 
 /** Programas tocando som agora, menos o próprio XMeeting: [{ index, app }]. */
@@ -387,10 +405,14 @@ function cleanupSinkCaptures(dir) {
   fs.rmSync(path.join(dir, MANIFEST), { force: true });
 }
 
+// Quanta fala a trilha tem, medida como se já estivesse nivelada: com o fone baixo, a gravação pela
+// saída chega 40-60 dB abaixo do normal e, medida crua, contava 0 s de fala; o app ficava com a
+// trilha muda do Chromium e jogava fora a que tinha a chamada.
 const measure = async (file) => {
   if (!file || !fs.existsSync(file) || fs.statSync(file).size === 0) return { sec: 0, peakDb: -Infinity };
   const pcm = await decodePcm(file);
-  return { sec: speechSeconds(pcm), peakDb: speechPeakDb(pcm) };
+  const peakDb = speechPeakDb(pcm);
+  return { sec: speechSeconds(pcm, 10 ** (levelGainDb(peakDb) / 20)), peakDb };
 };
 
 /** Pico "de verdade" da trilha em dB (o 99,9º percentil, para um estalo não contar). */
@@ -405,12 +427,18 @@ export function speechPeakDb(pcm) {
 }
 
 const TARGET_PEAK_DB = -3;
-const MAX_BOOST_DB = 40;
+const MAX_BOOST_DB = 50;
 
-/** Sobe o volume de uma trilha que saiu fraca (pico abaixo de -12 dB), até +40 dB. Devolve o ganho. */
-async function boostIfQuiet(file, peakDb) {
+/** Quanto subir uma trilha com esse pico (0 se já está boa ou se é silêncio total). */
+export function levelGainDb(peakDb) {
   if (!Number.isFinite(peakDb) || peakDb > -12) return 0;
-  const gain = Math.min(MAX_BOOST_DB, TARGET_PEAK_DB - peakDb);
+  return Math.min(MAX_BOOST_DB, TARGET_PEAK_DB - peakDb);
+}
+
+/** Sobe o volume de uma trilha que saiu fraca (pico abaixo de -12 dB), até +50 dB. Devolve o ganho. */
+async function boostIfQuiet(file, peakDb) {
+  const gain = levelGainDb(peakDb);
+  if (!gain) return 0;
   const tmp = `${file}.nivelado.webm`;
   await new Promise((resolve, reject) => {
     const proc = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-loglevel', 'error', '-i', file, '-af', `volume=${gain.toFixed(1)}dB,alimiter=limit=0.95`, '-c:a', 'libopus', '-b:a', '32k', '-y', tmp], { windowsHide: true });

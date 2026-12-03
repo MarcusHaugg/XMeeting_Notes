@@ -75,10 +75,14 @@ export function speechParts(pcm) {
   return rms.length ? speechRegions(rms) : [];
 }
 
-/** Quantos segundos de fala (ou som parecido) a trilha tem. 0 para silêncio ou ruído constante. */
-export function speechSeconds(pcm) {
+/**
+ * Quantos segundos de fala (ou som parecido) a trilha tem. 0 para silêncio ou ruído constante.
+ * gain: mede como se o volume fosse multiplicado por ele (trilha que ainda vai ser nivelada).
+ */
+export function speechSeconds(pcm, gain = 1) {
   const rms = frameRms(pcm);
   if (rms.length === 0) return 0;
+  if (gain !== 1) for (let i = 0; i < rms.length; i++) rms[i] *= gain;
   return (speechRegions(rms).reduce((sum, [a, b]) => sum + (b - a), 0) * FRAME) / SAMPLE_RATE;
 }
 
