@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { FFMPEG } from '../electron/media.js';
 
 // Sem um Linux de verdade por aqui: "pactl" e "parec" falsos, que leem a lista de saídas de um
+// (O pactl falso responde em português, como num Linux em português, a não ser com LC_ALL=C.)
 // arquivo (o teste muda a lista no meio da gravação) e tocam fala (220 Hz em rajadas) nas saídas
 // cujo nome tem "fone", e silêncio nas outras.
 let dir;
@@ -28,7 +29,7 @@ before(async () => {
   fs.mkdirSync(bin);
   write(
     path.join(bin, 'pactl'),
-    `#!/bin/sh\nif [ "$1" = subscribe ]; then exec sleep 3600; fi\nif [ "$1" = info ]; then echo "Server Name: PulseAudio (on PipeWire 1.0.5)"; exit 0; fi\nif [ "$2" = sink-inputs ]; then cat "${streamsFile}"; exit 0; fi\ncat "${sinksFile}"\n`
+    `#!/bin/sh\nif [ "$1" = subscribe ]; then exec sleep 3600; fi\nif [ "$1" = info ]; then echo "Server Name: PulseAudio (on PipeWire 1.0.5)"; exit 0; fi\nif [ "$2" = sink-inputs ]; then if [ "$LC_ALL" = C ]; then cat "${streamsFile}"; else sed -e "s/^Sink Input #/Entrada do destino #/" -e "s/Sink:/Destino:/" -e "s/Mute: no/Mudo: não/" "${streamsFile}"; fi; exit 0; fi\ncat "${sinksFile}"\n`
   );
   // parec -d <saída>.monitor | --monitor-stream=<n> ... : gera PCM s16le 16 kHz mono em tempo real.
   // Saída com "fone" = a chamada, mas com o volume do fone em 1% do normal (-40 dB), como no PulseAudio
@@ -168,4 +169,12 @@ test('fone com volume bem baixo e sem gravação por programa: a chamada não é
   assert.equal(pick.source, 'native', `ficou com o Chromium mudo (pico ${pick.peakDb} dB, fala ${pick.nativeSec} s)`);
   assert.ok(pick.peakDb < -55, `a gravação deveria ter saído bem baixa (pico ${pick.peakDb} dB)`);
   assert.ok(pick.nativeSec >= 2 && pick.boostDb >= 45, `fala ${pick.nativeSec} s, ganho ${pick.boostDb} dB`);
+});
+
+test('lista de programas do pactl em português (Linux em português)', () => {
+  const pt = 'Entrada do destino #12\n\tDriver: PipeWire\n\tDestino: 48\n\tMudo: não\n\tPropriedades:\n\t\tapplication.name = "Google Chrome"\n\t\tapplication.process.id = "4725"\n\t\tapplication.process.binary = "chrome"\n';
+  const [chrome] = capture.parseSinkInputs(pt);
+  assert.equal(chrome.index, 12);
+  assert.equal(chrome.app, 'Google Chrome');
+  assert.equal(chrome.pid, 4725);
 });

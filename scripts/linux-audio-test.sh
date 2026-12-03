@@ -33,6 +33,10 @@ sleep 1
 pactl set-default-sink alto_falantes
 pactl set-sink-volume fone_bluetooth 20%
 note "$(pactl info | grep -E 'Server Name|Default Sink' | tr '\n' ' ')"
+# O app roda em português, como nos computadores da equipe (o pactl responde traduzido).
+export LANG=pt_BR.UTF-8 LC_ALL=pt_BR.UTF-8 LANGUAGE=pt_BR:pt
+note "pactl em português: $(pactl info 2>&1 | head -2 | tr '\n' ' ')"
+
 
 FALA="$(mktemp -d)/fala.wav"
 espeak-ng -v pt-br -s 150 -w "$FALA" "Bom dia pessoal, obrigado por entrarem na reunião. Vamos falar do cronograma da implantação e dos próximos passos do projeto." \

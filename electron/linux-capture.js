@@ -26,6 +26,10 @@ const POLL_MS = 1500;
 const MAX_SINKS = 8;
 
 const sh = { pactl: process.env.XMEETING_PACTL || 'pactl', parec: process.env.XMEETING_PAREC || 'parec' };
+// O pactl responde no idioma do sistema ("Entrada do destino #12" num Linux em português) e a
+// leitura espera o inglês ("Sink Input #12"): num Linux em português o app achava que nenhum
+// programa tocava som e nunca gravava o navegador direto. Sempre em inglês.
+const C_ENV = { ...process.env, LC_ALL: 'C', LANG: 'C', LANGUAGE: '' };
 
 /**
  * O computador tem o que é preciso? Devolve null se sim, ou o motivo em português.
@@ -33,7 +37,7 @@ const sh = { pactl: process.env.XMEETING_PACTL || 'pactl', parec: process.env.XM
  * sistema (antes, qualquer resposta diferente virava "instale o pulseaudio-utils", mesmo instalado).
  */
 export function linuxCaptureProblem() {
-  const run = (cmd, args) => spawnSync(cmd, args, { timeout: 8000, encoding: 'utf8' });
+  const run = (cmd, args) => spawnSync(cmd, args, { timeout: 8000, encoding: 'utf8', env: C_ENV });
   const detail = (r) => (r.error?.message || r.stderr || r.stdout || '').trim().split('\n').pop() || `código ${r.status}`;
   const parec = run(sh.parec, ['--version']);
   if (parec.error?.code === 'ENOENT') return 'O app não encontrou o "parec". Instale o pacote pulseaudio-utils.';
@@ -45,7 +49,7 @@ export function linuxCaptureProblem() {
 
 const runText = (cmd, args) =>
   new Promise((resolve) => {
-    const proc = spawn(cmd, args);
+    const proc = spawn(cmd, args, { env: C_ENV });
     let out = '';
     proc.stdout.on('data', (d) => (out += d));
     proc.on('error', () => resolve(null));
@@ -60,7 +64,8 @@ export function parseSinkInputs(text) {
   const out = [];
   let cur = null;
   for (const line of String(text).split('\n')) {
-    const head = /^Sink Input #(\d+)/.exec(line);
+    // "Sink Input #12" (ou, se o idioma escapar, "Entrada do destino #12"): linha sem recuo com #número
+    const head = /^\S.*#(\d+)\s*$/.exec(line);
     if (head) {
       cur = { index: Number(head[1]), sink: null, app: null, mute: false, volume: null, pid: null, binary: null };
       out.push(cur);
@@ -276,7 +281,7 @@ export class SinkMonitorCapture {
    */
   listen() {
     try {
-      this.subscriber = spawn(sh.pactl, ['subscribe']);
+      this.subscriber = spawn(sh.pactl, ['subscribe'], { env: C_ENV });
       let pending = null;
       this.subscriber.stdout.on('data', (d) => {
         if (!/'(new|remove)' on (sink-input|sink) /.test(String(d)) || pending) return;
@@ -297,7 +302,7 @@ export class SinkMonitorCapture {
     const offsetMs = Date.now() - this.startedAt;
     // node.dont-reconnect: no PipeWire, quando a saída some (ex.: o fone Bluetooth troca de perfil),
     // a gravação seria levada para a entrada padrão, o MICROFONE. Assim ela só termina.
-    const parec = spawn(sh.parec, [...source, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true']);
+    const parec = spawn(sh.parec, [...source, '--format=s16le', `--rate=${RATE}`, '--channels=1', '--raw', '--latency-msec=100', '--property=node.dont-reconnect=true'], { env: C_ENV });
     const ffmpeg = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', 'pipe:0', '-c:a', 'libopus', '-b:a', '32k', '-y', path.join(this.dir, file)]);
     const a = { parec, ffmpeg, level: 0, exited: false, entry: null };
     const stat = this.sinkStats.get(sink) ?? { sink, peak: 0, activeSec: 0, seconds: 0 };

@@ -38,6 +38,9 @@ jobs:
             sudo apt-get install -y -qq pulseaudio pulseaudio-utils
           fi
           sudo apt-get install -y -qq xvfb dbus-x11 espeak-ng libnss3 libgbm1 libasound2t64
+          # Linux em português, como o da equipe: o pactl responde traduzido.
+          sudo apt-get install -y -qq language-pack-pt-base language-pack-gnome-pt-base locales || true
+          sudo locale-gen pt_BR.UTF-8 || true
 
       # O AppImage de verdade (o que as pessoas instalam), para pegar diferenças do app empacotado.
       - name: Montar o AppImage
