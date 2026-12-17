@@ -117,6 +117,11 @@ quando o servidor da empresa existir (hoje vazios: se preencher sem servidor, co
   Documentos na tela do Marcus: para o app empacotado, use outra pasta.
 - macOS: o app não tem assinatura da Apple. A cada instalação/atualização, liberar em Ajustes →
   Privacidade e Segurança → Abrir Mesmo Assim, ou `xattr -dr com.apple.quarantine "/Applications/XMeeting Notes.app"`.
+- Mac: a Release traz dois instaladores (`mac-arm64` e `mac-x64`, Intel), os dois gerados no Mac Apple
+  Silicon do GitHub. `scripts/mac-arch-deps.cjs` (gancho `beforePack`) troca o ffmpeg e o pacote do
+  sherpa-onnx por arquitetura; a ordem x64 → arm64 deixa o `node_modules` do Marcus como estava. Gerar
+  local: `npx electron-builder --mac --x64 --arm64 --dir --publish never`. Abaixo do macOS 14.2 não roda
+  (Electron 45 exige 13 e o som dos outros exige 14.2); o x64 nunca foi aberto num Intel de verdade.
 - O conector do Google Drive do Claude precisa estar na conta da BI (já esteve na da Univates).
 
 ## Pendências conhecidas

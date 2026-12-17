@@ -23,8 +23,10 @@ jobs:
         include:
           - os: windows-latest
             target: --win
-          - os: macos-latest # Apple Silicon (M1 em diante)
-            target: --mac
+          # O Mac do GitHub é Apple Silicon e gera os dois instaladores (Apple Silicon e Intel);
+          # scripts/mac-arch-deps.cjs traz os binários de cada um.
+          - os: macos-latest
+            target: --mac --x64 --arm64
           - os: ubuntu-latest
             target: --linux
     runs-on: ${{ matrix.os }}
@@ -127,7 +129,7 @@ jobs:
             Baixe o instalador do seu sistema em **Assets**, logo abaixo:
 
             - **Windows 10/11**: `.exe`
-            - **macOS 14.2+ (Apple Silicon)**: `.dmg`
+            - **macOS 14.2+**: `.dmg` (`arm64` para Apple Silicon, `x64` para Mac com processador Intel)
             - **Linux**: `.AppImage` ou `.deb`
 
             Quem já tem o app no Windows, no macOS (a partir da 0.4.5) ou no Linux (AppImage) recebe esta
